@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.ttf binary
+*.otf binary
+Cargo.lock linguist-generated
+docs/design/mockup.html linguist-documentation
