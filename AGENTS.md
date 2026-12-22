@@ -8,10 +8,9 @@ Nested `AGENTS.md` files hold area rules and the closest one wins. This repo has
 
 | Path | What | Stack | Skill | Risk |
 | --- | --- | --- | --- | --- |
-| `crates/face` | What the screen shows and what the keys do. No network, no threads, no clock | Rust | | memory |
+| `crates/face` | What the screen shows and what the keys do. No network, no threads, no clock | Rust | | input |
 | `crates/simulator` | The face in a window, a made-up portal, and pictures of every screen | Rust | | |
 | `docs` | The mockup, the pictures of the screens, decisions | HTML, PNG | | |
-| `firmware` | The program for the device. Comes later and stays outside the workspace | Rust | | secrets |
 
 ## Commands
 
