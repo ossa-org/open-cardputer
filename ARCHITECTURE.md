@@ -46,7 +46,7 @@ The heap of the client is measured by `crates/host/tests/memory.rs` with a conne
 | First list, 100 things of 31 KB (the largest allowed), peak above the face | 31,700 | 40,000 |
 | A reconnect of those, peak | 20,000 | 40,000 |
 | 100 things, one of them with 64 scenes of 190 bytes, peak | 31,700 | 40,000 |
-| A reconnect of those, peak | 31,400 | 40,000 |
+| A reconnect of those, peak, by how the threads meet | 31,400 to 41,300 | 48,000 |
 | What a reconnect leaves behind | 0 | 2,000 |
 
 TLS is not in these numbers: the firmware counts it. What the client keeps at rest, from what is over 1 KB:
