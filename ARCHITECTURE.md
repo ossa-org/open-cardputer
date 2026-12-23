@@ -33,7 +33,7 @@ A change is shown at once and sent. While a key is held at most five changes a s
 
 ## Limits
 
-What comes from outside is bounded by one rule, in `crates/face/src/model.rs`: of one thing the face keeps 64 properties, 32 actions, 64 choices of one property or action and 14 days of a forecast, in the order of their names, and the rest is left out. A text is cut to 256 bytes. A name that a request repeats, such as an id, a property or an action, and is longer than that is left out, or the thing is not read when it is the id of the thing. The Wi-Fi names, the homes and the translations are bounded the same way. A level that a schema asks for and the face does not know is out of reach for everybody, and the level of the caller that it does not know is `view`. The pool of shared specs forgets what no thing uses.
+What comes from outside is bounded by one rule, in `crates/face/src/model.rs`: of one thing the face keeps 64 properties, 32 actions, 64 choices of one property or action and 14 days of a forecast, and the rest is left out. Of the properties those with a meaning or that can be written come first, then the others, each in the order of their names. A text is cut to 256 bytes. A name that a request repeats, such as an id, a property or an action, and is longer than that is left out, or the thing is not read when it is the id of the thing. The Wi-Fi names, the homes and the translations are bounded the same way. A level that a schema asks for and the face does not know is out of reach for everybody, and the level of the caller that it does not know is `view`. The pool of shared specs forgets what no thing uses.
 
 ## Memory
 

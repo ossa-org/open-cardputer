@@ -1084,7 +1084,12 @@ impl State {
 
     /// Shows a new value at once and asks for it, at most 5 times a second.
     fn write(&mut self, prop: u8, value: Value, now: u64, wishes: &mut Vec<Wish>) {
-        if matches!(value, Value::Num(number) if !number.is_finite()) {
+        let bad = match value {
+            Value::Num(number) => !number.is_finite(),
+            Value::Colour { hue, saturation } => !(hue.is_finite() && saturation.is_finite()),
+            _ => false,
+        };
+        if bad {
             return;
         }
         let at = self.at;

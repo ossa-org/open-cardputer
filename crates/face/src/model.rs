@@ -308,8 +308,8 @@ impl Palette {
     pub fn to_view(self, hue: f32, saturation: f32) -> (f32, f32) {
         let scale = |v: f32, (low, high): (f32, f32), top: f32| (v - low) / (high - low) * top;
         (
-            scale(hue, self.hue, 360.0),
-            scale(saturation, self.saturation, 100.0),
+            scale(hue, self.hue, 360.0).clamp(0.0, 360.0),
+            scale(saturation, self.saturation, 100.0).clamp(0.0, 100.0),
         )
     }
 
@@ -998,10 +998,14 @@ fn convert(wild: Wild) -> Value {
         Wild::Num(number) => Value::Num(number),
         Wild::Text(text) => Value::Text(short(&text)),
         Wild::Object(fields) => match (fields.hue, fields.saturation) {
-            (Some(hue), Some(saturation)) => Value::Colour {
-                hue: hue as f32,
-                saturation: saturation as f32,
-            },
+            (Some(hue), Some(saturation))
+                if (hue as f32).is_finite() && (saturation as f32).is_finite() =>
+            {
+                Value::Colour {
+                    hue: hue as f32,
+                    saturation: saturation as f32,
+                }
+            }
             _ => Value::Other,
         },
         Wild::List(items) => {
@@ -1088,7 +1092,11 @@ fn shape_of(schema: &RawSchema) -> Shape {
             ) {
                 (Some(hue), Some(saturation)) => {
                     let span = |part: &RawSchema, top: f32| match (part.minimum.0, part.maximum.0) {
-                        (Some(low), Some(high)) if high > low => (low as f32, high as f32),
+                        (Some(low), Some(high))
+                            if high > low && ((high - low) as f32).is_finite() =>
+                        {
+                            (low as f32, high as f32)
+                        }
                         _ => (0.0, top),
                     };
                     Shape::Colour(Palette {
@@ -1119,13 +1127,19 @@ impl RawShown {
         };
         let mut values = thing.values;
         let mut props = Vec::new();
-        for (name, schema) in thing.properties {
-            if schema.secret || name.len() > MAX_TEXT {
-                continue;
-            }
-            if props.len() == MAX_PROPS {
-                break;
-            }
+        let mut entries: Vec<_> = thing
+            .properties
+            .into_iter()
+            .filter(|(name, schema)| !schema.secret && name.len() <= MAX_TEXT)
+            .collect();
+        if entries.len() > MAX_PROPS {
+            entries.sort_by_key(|(_, schema)| {
+                !(schema.writable || Means::of(schema.means.as_deref()) != Means::None)
+            });
+            entries.truncate(MAX_PROPS);
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        for (name, schema) in entries {
             let shape = shape_of(&schema);
             let value = values.remove(&name).map_or(Value::Null, convert);
             let spec = Spec {

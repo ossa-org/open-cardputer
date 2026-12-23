@@ -336,3 +336,52 @@ fn a_password_is_held_to_63_bytes_and_forgotten_on_escape() {
     };
     assert_eq!(password.len(), 62);
 }
+
+fn lamp(value: Json) -> Thing {
+    let part = |top: u32| json!({"type":"number","minimum":0,"maximum":top});
+    plain(
+        "c",
+        "Colourful",
+        json!({"c": {"type":"object","means":"color","writable":true,"properties":{"hue":part(360),"saturation":part(100)}}}),
+        json!({"c": value}),
+    )
+}
+
+#[test]
+fn a_colour_beyond_the_numbers_of_the_face_is_never_written_as_null() {
+    for value in [
+        json!({"hue": 1e39, "saturation": 50}),
+        json!({"hue": 10, "saturation": -1e39}),
+        json!({"hue": 1e300, "saturation": 1e300}),
+    ] {
+        let mut rig = Rig::home();
+        rig.hear(News::Thing(lamp(value)));
+        rig.go_to("Colourful");
+        rig.press(Key::Ok);
+        for key in [Key::Left, Key::Right, Key::Up, Key::Down, Key::Left] {
+            rig.wait(300);
+            rig.press(key);
+        }
+        for (_, _, sent) in writes(&rig.wishes) {
+            assert!(
+                sent["hue"].is_number() && sent["saturation"].is_number(),
+                "{sent}"
+            );
+            assert!((0.0..=360.0).contains(&sent["hue"].as_f64().unwrap()));
+            assert!((0.0..=100.0).contains(&sent["saturation"].as_f64().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn a_thing_with_too_many_properties_keeps_the_ones_that_mean_something_or_can_be_written() {
+    let (mut properties, mut values) = many(100, json!({"type":"number"}));
+    properties["zz"] = json!({"type":"boolean","means":"on-off","writable":true});
+    values["zz"] = json!(false);
+    let mut rig = Rig::home();
+    rig.hear(News::Thing(plain("m", "Many", properties, values)));
+    rig.go_to("Many");
+    let thing = rig.face.current().unwrap();
+    assert_eq!(thing.props.len(), 64);
+    assert!(thing.props.iter().any(|p| &*p.name == "zz"));
+}

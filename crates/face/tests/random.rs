@@ -3,7 +3,7 @@ mod common;
 use std::collections::HashMap;
 
 use common::Rig;
-use open_cardputer_face::{Act, Canvas, Do, HEIGHT, Key, Level, News, Thing, WIDTH, Wish};
+use open_cardputer_face::{Act, Canvas, Do, Key, Level, News, Thing, Wish};
 use serde_json::{Value, json};
 
 struct Dice(u64);
@@ -39,6 +39,7 @@ struct Plan {
     whole: bool,
     options: Vec<Value>,
     boolean: bool,
+    colour: Option<((f64, f64), (f64, f64))>,
 }
 
 struct Made {
@@ -99,7 +100,13 @@ fn thing(dice: &mut Dice, index: usize) -> Made {
     let mut plans = HashMap::new();
     for at in 0..count {
         let name = format!("p{at:03}");
-        let kind = dice.below(8);
+        let kind = if count <= 2 && dice.chance(50) {
+            7
+        } else if dice.chance(20) {
+            2
+        } else {
+            dice.below(8)
+        };
         let mut plan = Plan {
             writable: dice.chance(70),
             needed: None,
@@ -109,6 +116,7 @@ fn thing(dice: &mut Dice, index: usize) -> Made {
             whole: false,
             options: Vec::new(),
             boolean: false,
+            colour: None,
         };
         let mut schema = serde_json::Map::new();
         schema.insert("writable".into(), json!(plan.writable));
@@ -142,12 +150,20 @@ fn thing(dice: &mut Dice, index: usize) -> Made {
                     schema.insert("means".into(), json!(means));
                 }
                 if dice.chance(75) {
-                    let low = number(dice);
+                    let low = if dice.chance(60) {
+                        json!(dice.below(4))
+                    } else {
+                        number(dice)
+                    };
                     schema.insert("minimum".into(), low.clone());
                     plan.min = low.as_f64();
                 }
                 if dice.chance(75) {
-                    let high = number(dice);
+                    let high = if dice.chance(60) {
+                        json!(4 + dice.below(12))
+                    } else {
+                        number(dice)
+                    };
                     schema.insert("maximum".into(), high.clone());
                     plan.max = high.as_f64();
                 }
@@ -186,12 +202,45 @@ fn thing(dice: &mut Dice, index: usize) -> Made {
                     json!(*dice.one(&["status", "tone", "weather.sky"])),
                 );
             }
+            _ if dice.chance(90) => {
+                schema.insert("type".into(), json!("object"));
+                schema.insert("means".into(), json!("color"));
+                let mut parts = serde_json::Map::new();
+                let mut spans = Vec::new();
+                for (name, top) in [("hue", 360.0), ("saturation", 100.0)] {
+                    let mut part = serde_json::Map::new();
+                    part.insert("type".into(), json!("number"));
+                    let (mut low, mut high) = (None, None);
+                    if dice.chance(60) {
+                        let one = *dice.one(&[0.0, 1.0, -50.0, 1e39, -1e39, 200.0]);
+                        part.insert("minimum".into(), json!(one));
+                        low = Some(one);
+                    }
+                    if dice.chance(60) {
+                        let one = *dice.one(&[top, 255.0, 10.0, 1e39, 1000.0]);
+                        part.insert("maximum".into(), json!(one));
+                        high = Some(one);
+                    }
+                    let span = match (low, high) {
+                        (Some(l), Some(h)) if h > l && ((h - l) as f32).is_finite() => (l, h),
+                        _ => (0.0, top),
+                    };
+                    spans.push(span);
+                    parts.insert(name.into(), Value::Object(part));
+                }
+                schema.insert("properties".into(), Value::Object(parts));
+                plan.colour = Some((spans[0], spans[1]));
+            }
             _ => {
                 schema.insert("type".into(), json!("object"));
-                schema.insert("means".into(), json!(*dice.one(&["color", "weather.days"])));
+                schema.insert("means".into(), json!("weather.days"));
             }
         }
-        let value = if dice.chance(60) {
+        let value = if plan.colour.is_some() && dice.chance(80) {
+            let one =
+                |dice: &mut Dice| *dice.one(&[0.0, 50.0, 359.0, 1e39, -1e39, 1e300, 100.0, 255.0]);
+            json!({"hue": one(dice), "saturation": one(dice)})
+        } else if dice.chance(60) {
             match kind {
                 0..=2 => number(dice),
                 3 => json!(dice.chance(50)),
@@ -258,8 +307,8 @@ fn reaches(level: Level, needed: Option<Level>, known: bool) -> bool {
     known && level >= needed.unwrap_or(Level::Control)
 }
 
-fn check(wishes: &[Wish], made: &HashMap<(String, String), Made>) -> usize {
-    let mut count = 0;
+fn check(wishes: &[Wish], made: &HashMap<(String, String), Made>) -> (usize, usize, usize) {
+    let (mut count, mut whole, mut colours) = (0, 0, 0);
     for wish in wishes {
         let Wish::Act(Act {
             plugin,
@@ -287,9 +336,20 @@ fn check(wishes: &[Wish], made: &HashMap<(String, String), Made>) -> usize {
                 if plan.boolean {
                     assert!(value.is_boolean(), "{value}");
                 }
+                if let Some((hue, saturation)) = plan.colour {
+                    colours += 1;
+                    let (h, s) = (value["hue"].as_f64(), value["saturation"].as_f64());
+                    let (h, s) = (h.expect("a hue that is a number"), s.expect("a saturation"));
+                    assert!(h >= hue.0 - 1.0 && h <= hue.1 + 1.0, "{h} not in {hue:?}");
+                    assert!(
+                        s >= saturation.0 - 1.0 && s <= saturation.1 + 1.0,
+                        "{s} not in {saturation:?}"
+                    );
+                }
                 if let Some(number) = value.as_f64() {
                     assert!(number.is_finite());
                     if plan.whole {
+                        whole += 1;
                         assert_eq!(number, number.round(), "{value}");
                     }
                     if let (Some(low), Some(high)) = (plan.min, plan.max)
@@ -320,7 +380,7 @@ fn check(wishes: &[Wish], made: &HashMap<(String, String), Made>) -> usize {
             }
         }
     }
-    count
+    (count, whole, colours)
 }
 
 #[test]
@@ -338,7 +398,17 @@ fn random_things_and_keys_never_panic_and_never_write_outside_a_schema() {
         Key::Char('a'),
         Key::Char('é'),
     ];
+    let movers = [
+        Key::Left,
+        Key::Right,
+        Key::Right,
+        Key::Ok,
+        Key::Tab,
+        Key::Down,
+    ];
     let mut acts = 0;
+    let mut drawn = 0;
+    let (mut whole, mut colours) = (0, 0);
     for round in 0..6 {
         let mut rig = Rig::home();
         let mut canvas = Canvas::new();
@@ -354,10 +424,14 @@ fn random_things_and_keys_never_panic_and_never_write_outside_a_schema() {
         }
         rig.hear(News::Things(list));
         let mut fresh = 100;
-        for step in 0..700 {
+        for step in 0..1200 {
             rig.now += dice.below(3000);
             let mut wishes = rig.face.tick(rig.now);
-            let key = *dice.one(&keys);
+            let key = if dice.chance(75) {
+                *dice.one(&movers)
+            } else {
+                *dice.one(&keys)
+            };
             wishes.extend(rig.press(key));
             if dice.chance(5) {
                 fresh += 1;
@@ -368,12 +442,19 @@ fn random_things_and_keys_never_panic_and_never_write_outside_a_schema() {
                     wishes.extend(rig.hear(News::Thing(parsed)));
                 }
             }
-            acts += check(&wishes, &known);
-            if step % 3 == 0 {
+            let (n, w, c) = check(&wishes, &known);
+            acts += n;
+            whole += w;
+            colours += c;
+            if step % 12 == 0 {
                 rig.face.draw(&mut canvas);
-                assert_eq!(canvas.pixels().len(), WIDTH * HEIGHT);
+                let first = canvas.pixels()[0];
+                drawn += usize::from(canvas.pixels().iter().any(|p| *p != first));
             }
         }
     }
-    assert!(acts > 50, "only {acts} writes and calls were made");
+    assert!(acts > 300, "only {acts} writes and calls were made");
+    assert!(whole > 30, "only {whole} whole numbers were written");
+    assert!(colours > 60, "only {colours} colours were written");
+    assert!(drawn > 100, "only {drawn} screens had anything on them");
 }
