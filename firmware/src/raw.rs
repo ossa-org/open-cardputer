@@ -19,7 +19,7 @@
 
 #![allow(unsafe_code)]
 
-use core::ffi::{CStr, c_void};
+use core::ffi::{CStr, c_int, c_void};
 use core::fmt;
 
 use esp_idf_svc::sys;
@@ -113,6 +113,33 @@ pub struct Peer {
 
 const TLS_1_3: sys::mbedtls_ssl_protocol_version = sys::mbedtls_ssl_protocol_version_MBEDTLS_SSL_VERSION_TLS1_3;
 
+unsafe extern "C" {
+    /// The check of ESP-IDF that looks for the authority of a chain in the bundle. No header of
+    /// ESP-IDF declares it, so the bindings do not hold it.
+    fn esp_crt_verify_callback(
+        context: *mut c_void,
+        certificate: *mut sys::mbedtls_x509_crt,
+        depth: c_int,
+        flags: *mut u32,
+    ) -> c_int;
+}
+
+/// Judges one certificate of a chain. The check of ESP-IDF answers `CERT_VERIFY_FAILED` for a chain
+/// of no known authority, and mbedTLS takes any error of this function for a fatal one that ends
+/// the handshake, also when the check is optional. A portal at home always has such a chain, so that
+/// answer becomes "go on" here. The flags stay as they were, and so the chain is not trusted.
+unsafe extern "C" fn judge(
+    context: *mut c_void,
+    certificate: *mut sys::mbedtls_x509_crt,
+    depth: c_int,
+    flags: *mut u32,
+) -> c_int {
+    match unsafe { esp_crt_verify_callback(context, certificate, depth, flags) } {
+        sys::MBEDTLS_ERR_X509_CERT_VERIFY_FAILED => 0,
+        other => other,
+    }
+}
+
 /// Called by `esp-tls` while it prepares the configuration of mbedTLS, after it has set the
 /// strictest check. It loads the bundle of authorities of the platform, so that a certificate of
 /// a real authority is recognised, then lets the handshake go on whatever the chain says, and
@@ -122,6 +149,7 @@ unsafe extern "C" fn attach(conf: *mut c_void) -> sys::esp_err_t {
     let conf = conf.cast::<sys::mbedtls_ssl_config>();
     let result = unsafe { sys::esp_crt_bundle_attach(conf.cast::<c_void>()) };
     unsafe {
+        sys::mbedtls_ssl_conf_verify(conf, Some(judge), core::ptr::null_mut());
         sys::mbedtls_ssl_conf_authmode(conf, sys::MBEDTLS_SSL_VERIFY_OPTIONAL as i32);
         (*conf).private_min_tls_version = TLS_1_3;
     }
