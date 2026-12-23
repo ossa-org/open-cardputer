@@ -227,9 +227,10 @@ impl Home {
 
     /// Hands a command to the thread of requests without ever waiting for it. What changes the state
     /// (`must`) is kept when the queue is full and handed over later, so it is never lost: the list of
-    /// what is owed holds the last of Online and Offline and one each of Pair, Cancel and Forget, in
-    /// the order of their last asking, which means the same as all of them. An act or a request for
-    /// words is not kept, and the answer is `false`.
+    /// what is owed holds the last one of each kind, in the order of their last asking, which ends
+    /// the same as all of them. An Offline is never put together with an Online after it, because the
+    /// stream has ended by then and only the Offline tells the thread of requests. An act or a request
+    /// for words is not kept, and the answer is `false`.
     fn give(&mut self, command: Command, must: bool) -> bool {
         self.flush();
         if self.owed.is_empty() {
@@ -248,10 +249,11 @@ impl Home {
 
     fn owe(&mut self, command: Command) {
         let kind = |command: &Command| match command {
-            Command::Online(_) | Command::Offline => 0,
-            Command::Pair(_) => 1,
-            Command::Cancel => 2,
-            _ => 3,
+            Command::Online(_) => 0,
+            Command::Offline => 1,
+            Command::Pair(_) => 2,
+            Command::Cancel => 3,
+            _ => 4,
         };
         let new = kind(&command);
         self.owed.retain(|owed| kind(owed) != new);
