@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/face", "crates/home", "crates/host", "crates/simulator", "crates/board"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ossa-org/open-cardputer"
+publish = false
+
+[workspace.dependencies]
+open-cardputer-face = { path = "crates/face" }
+open-cardputer-board = { path = "crates/board" }
+open-cardputer-home = { path = "crates/home" }
+open-cardputer-host = { path = "crates/host" }
+open-home-protocol = { git = "https://github.com/ossa-org/open-home-sdk", tag = "v0.1.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.17"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

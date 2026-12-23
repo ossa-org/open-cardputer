@@ -1,0 +1,18 @@
+[package]
+name = "open-cardputer-board"
+description = "What the Cardputer firmware decides without touching hardware: keys, dimming, battery, reconnects and the test picture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+open-cardputer-face.workspace = true
+
+[dev-dependencies]
+stats_alloc = "0.1"

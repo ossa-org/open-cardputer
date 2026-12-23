@@ -16,3 +16,5 @@ managed_components/
 .DS_Store
 .idea/
 .vscode/
+!crates/board/tests/data/probe-frame.bin
+__pycache__/

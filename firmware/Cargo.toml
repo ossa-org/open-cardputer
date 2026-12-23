@@ -1,0 +1,42 @@
+[package]
+name = "open-cardputer-firmware"
+description = "The program of the Cardputer: the face on the real screen, keys, Wi-Fi, TLS and the client of Open Home"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ossa-org/open-cardputer"
+publish = false
+
+[[bin]]
+name = "open-cardputer"
+path = "src/main.rs"
+harness = false
+
+[features]
+default = []
+demo = ["open-cardputer-face/demo", "dep:serde_json"]
+probe = []
+
+[dependencies]
+esp-idf-svc = "0.54"
+log = "0.4"
+sha2 = { version = "0.10", default-features = false }
+serde_json = { version = "1", optional = true }
+open-cardputer-face = { path = "../crates/face" }
+open-cardputer-board = { path = "../crates/board" }
+open-cardputer-home = { path = "../crates/home" }
+
+[build-dependencies]
+embuild = "0.33"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = false
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+
+[workspace]
