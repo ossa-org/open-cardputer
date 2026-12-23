@@ -5,11 +5,15 @@
 
 pub mod backlight;
 pub mod battery;
+pub mod entropy;
 pub mod keyboard;
 pub mod link;
 pub mod matrix;
 pub mod memory;
 pub mod pins;
 pub mod probe;
+pub mod route;
 pub mod secret;
+pub mod tls;
+pub mod uplink;
 pub mod wifi;

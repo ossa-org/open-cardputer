@@ -1,7 +1,9 @@
 //! The Wi-Fi thread. It scans, joins the network the person chose, keeps the saved one and joins it
 //! again when it is lost. It never blocks for longer than a scan, and it talks to the screen only
-//! through two channels of plain data, so the face stays on its own thread.
+//! through two channels of plain data, so the face stays on its own thread. It tells the screen
+//! what the client of Open Home has to hear about the link, in the order of `board::uplink`.
 
+use std::net::Ipv4Addr;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -12,6 +14,7 @@ use esp_idf_svc::wifi::{AuthMethod, ClientConfiguration, Configuration, EspWifi}
 
 use open_cardputer_board::link::{Next, Rejoin};
 use open_cardputer_board::secret::Secret;
+use open_cardputer_board::uplink::{Change, Uplink};
 use open_cardputer_board::wifi::{Auth, Found, auth_for, rank};
 use open_cardputer_face::Network;
 
@@ -19,6 +22,8 @@ use crate::clock;
 use crate::random;
 use crate::store::Store;
 
+pub const SSID: &str = "ssid";
+pub const PASSWORD: &str = "pass";
 const JOIN_TIMEOUT_MS: u64 = 20_000;
 const STEP: Duration = Duration::from_millis(250);
 
@@ -31,7 +36,6 @@ pub enum Order {
         password: Secret,
         remember: bool,
     },
-    Forget,
 }
 
 /// What the radio tells the screen.
@@ -42,6 +46,7 @@ pub enum Heard {
     Joined(String),
     JoinFailed,
     Lost,
+    Uplink(Change),
 }
 
 enum State {
@@ -62,7 +67,14 @@ struct Radio {
     tell: Sender<Heard>,
     state: State,
     rejoin: Rejoin,
+    uplink: Uplink,
     started: bool,
+}
+
+impl Drop for Radio {
+    fn drop(&mut self) {
+        random::radio(false);
+    }
 }
 
 fn configuration(ssid: &str, password: &str) -> Option<Configuration> {
@@ -78,6 +90,19 @@ fn configuration(ssid: &str, password: &str) -> Option<Configuration> {
 }
 
 impl Radio {
+    fn address(&self) -> Option<Ipv4Addr> {
+        if !self.wifi.is_up().unwrap_or(false) {
+            return None;
+        }
+        self.wifi.sta_netif().get_ip_info().ok().map(|info| info.ip)
+    }
+
+    fn observe(&mut self, address: Option<Ipv4Addr>) {
+        if let Some(change) = self.uplink.observe(address) {
+            let _ = self.tell.send(Heard::Uplink(change));
+        }
+    }
+
     fn start(&mut self) -> Result<(), EspError> {
         if !self.started {
             self.wifi
@@ -107,6 +132,7 @@ impl Radio {
             let _ = self.tell.send(Heard::JoinFailed);
             return;
         };
+        self.observe(None);
         let opened = self
             .start()
             .and_then(|()| {
@@ -152,19 +178,21 @@ impl Radio {
                 remember,
                 since,
             } => {
-                if self.wifi.is_up().unwrap_or(false) {
+                let address = self.address().filter(|address| !address.is_unspecified());
+                if address.is_some() {
                     let (ssid, password, saved, remember) =
                         (ssid.clone(), password.clone(), *saved, *remember);
                     if !saved && remember {
-                        let kept = self.store.set_text("ssid", &ssid).is_ok()
-                            && self.store.set_text("pass", password.expose()).is_ok();
+                        let kept = self.store.set_text(SSID, &ssid).is_ok()
+                            && self.store.set_text(PASSWORD, password.expose()).is_ok();
                         if !kept {
                             log::warn!("the network could not be saved");
                         }
                     }
                     self.rejoin.joined();
                     crate::WIFI_UP.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let _ = self.tell.send(Heard::Joined(ssid.clone()));
+                    let _ = self.tell.send(Heard::Joined(ssid));
+                    self.observe(address);
                     self.state = State::Up;
                 } else if now.saturating_sub(*since) > JOIN_TIMEOUT_MS {
                     let saved = *saved;
@@ -173,7 +201,9 @@ impl Radio {
                 }
             }
             State::Up => {
-                if !self.wifi.is_up().unwrap_or(false) {
+                let address = self.address();
+                self.observe(address);
+                if self.uplink.address().is_none() {
                     self.state = State::Idle;
                     self.rejoin = Rejoin::lost(now);
                     crate::WIFI_UP.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -182,9 +212,9 @@ impl Radio {
             }
             State::Idle => {
                 if self.rejoin.due(now) == Next::Try
-                    && let Some(ssid) = self.store.text("ssid")
+                    && let Some(ssid) = self.store.text(SSID)
                 {
-                    let password = Secret::new(self.store.text("pass").unwrap_or_default());
+                    let password = Secret::new(self.store.text(PASSWORD).unwrap_or_default());
                     self.begin(ssid, password, true, true);
                 }
             }
@@ -205,16 +235,6 @@ impl Radio {
                 password,
                 remember,
             } => self.begin(ssid, password, false, remember),
-            Order::Forget => {
-                if let Err(error) = self.store.wipe(&[crate::ui::BRIGHTNESS]) {
-                    log::error!("forget: {error}");
-                }
-                let _ = self.wifi.disconnect();
-                crate::WIFI_UP.store(false, std::sync::atomic::Ordering::Relaxed);
-                self.state = State::Idle;
-                self.rejoin = Rejoin::default();
-                self.scan();
-            }
         }
     }
 }
@@ -234,7 +254,7 @@ pub fn run(
             return;
         }
     };
-    let saved = store.text("ssid").is_some();
+    let saved = store.text(SSID).is_some();
     let mut radio = Radio {
         wifi,
         store,
@@ -245,6 +265,7 @@ pub fn run(
         } else {
             Rejoin::default()
         },
+        uplink: Uplink::new(),
         started: false,
     };
     if !saved {

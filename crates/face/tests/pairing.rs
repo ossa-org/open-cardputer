@@ -118,3 +118,18 @@ fn texts_without_a_translation_are_asked_for_by_plugin() {
     );
     assert!(asked.iter().any(|(_, text)| text == "Kitchen") || !asked.is_empty());
 }
+
+#[test]
+fn a_network_that_was_joined_leaves_the_joining_screen_for_connecting_and_nothing_else() {
+    let mut face = Face::new(Settings::default());
+    face.hear(News::Joining("Attic".into()), 0);
+    assert_eq!(face.screen(), "joining");
+    face.hear(News::Online, 1);
+    assert_eq!(face.screen(), "connecting");
+    face.hear(News::Code("7K4 M2P".to_owned()), 2);
+    face.hear(News::Online, 3);
+    assert_eq!(face.screen(), "code", "a screen that is not joining stays");
+    let mut rig = common::Rig::home();
+    rig.hear(News::Online);
+    assert_eq!(rig.face.screen(), "home");
+}

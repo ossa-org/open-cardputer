@@ -71,6 +71,7 @@ pub enum News {
     Networks(Vec<Network>),
     Joining(String),
     JoinFailed,
+    Online,
     Homes(Vec<Home>),
     Waiting,
     Code(String),
@@ -699,6 +700,12 @@ impl State {
                 } else {
                     self.screen = Screen::Scanning;
                     wishes.push(Wish::Scan);
+                }
+            }
+            News::Online => {
+                if matches!(self.screen, Screen::Joining(_)) {
+                    self.dirty = true;
+                    self.screen = Screen::Connecting;
                 }
             }
             News::Homes(mut list) => {

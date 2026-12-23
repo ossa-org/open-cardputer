@@ -303,6 +303,35 @@ fn forgetting_removes_the_device_at_the_portal_and_everything_kept() {
             && rig.store.read(Slot::Home).expect("read").is_none()
             && rig.store.read(Slot::Address).expect("read").is_none()
     });
+    rig.until("the medium is swept", 10, |rig| {
+        !rig.store.swept().is_empty()
+    });
+    assert_eq!(
+        rig.store.swept(),
+        [0],
+        "the sweep comes once, after the last slot was erased"
+    );
+}
+
+#[test]
+fn forgetting_does_not_wait_for_a_portal_that_is_gone() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    let _ = portal.stop();
+    rig.pass(vec![Wish::Forget]);
+    rig.until("everything is erased and swept", 20, |rig| {
+        rig.store.swept() == [0]
+            && rig.store.read(Slot::Key).expect("read").is_none()
+            && rig.store.read(Slot::Home).expect("read").is_none()
+            && rig.store.read(Slot::Address).expect("read").is_none()
+    });
+    rig.for_a_while(300);
+    assert_eq!(
+        rig.store.swept(),
+        [0],
+        "nothing is written or swept again later"
+    );
+    assert!(rig.store.read(Slot::Key).expect("read").is_none());
 }
 
 #[test]

@@ -43,7 +43,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo install --locked --version 0.8.7 cargo-llvm-cov
-          cargo llvm-cov --locked --workspace --fail-under-lines 92
+          cargo llvm-cov --locked --workspace --fail-under-lines 93
 
   firmware:
     name: Firmware image
@@ -58,4 +58,5 @@ jobs:
       - run: scripts/build.sh --check
       - run: scripts/build.sh
       - run: scripts/build.sh --probe
+      - run: scripts/build.sh --demo
       - run: scripts/check-no-probe.sh

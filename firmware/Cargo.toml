@@ -1,6 +1,6 @@
 [package]
 name = "open-cardputer-firmware"
-description = "The program of the Cardputer ADV: the face on the real screen, keys, Wi-Fi and TLS"
+description = "The program of the Cardputer ADV: the face on the real screen, keys, Wi-Fi, TLS and the client of Open Home"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -24,6 +24,7 @@ sha2 = { version = "0.10", default-features = false }
 serde_json = { version = "1", optional = true }
 open-cardputer-face = { path = "../crates/face" }
 open-cardputer-board = { path = "../crates/board" }
+open-cardputer-home = { path = "../crates/home" }
 
 [build-dependencies]
 embuild = "0.33"

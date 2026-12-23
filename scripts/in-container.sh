@@ -9,25 +9,31 @@ export PATH=/home/esp/.cargo/bin:$PATH RUSTUP_HOME=/home/esp/.rustup CARGO_HOME=
 [ -f Cargo.lock ] || { echo "firmware/Cargo.lock is missing: the build is locked" >&2; exit 2; }
 grep -A1 'name = "libc"' Cargo.lock | grep -q '0.2.191'
 
-features=demo
+features=""
 defaults="sdkconfig.defaults"
 target=target
 name=open-cardputer
 out=/work/dist
 case "$MODE" in
   probe)
-    features=demo,probe
+    features=probe
     defaults="sdkconfig.defaults;sdkconfig.probe"
     target=target/probe
     name=open-cardputer-probe
+    ;;
+  demo)
+    features=demo
+    target=target/demo
+    name=open-cardputer-demo
     ;;
 esac
 export ESP_IDF_SDKCONFIG_DEFAULTS="$defaults"
 export CARGO_TARGET_DIR="/work/firmware/$target"
 
 if [ "$MODE" = check ]; then
-  cargo clippy --release --locked --ignore-rust-version --features demo -- -D warnings
-  cargo clippy --release --locked --ignore-rust-version --features demo,probe -- -D warnings
+  for set in "" probe demo; do
+    cargo clippy --release --locked --ignore-rust-version --features "$set" -- -D warnings
+  done
   exit 0
 fi
 

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{Builder, JoinHandle};
@@ -106,7 +106,7 @@ pub struct Home {
     commands: SyncSender<Inbox>,
     heard: Receiver<Heard>,
     stop: Arc<AtomicBool>,
-    epoch: Arc<AtomicU64>,
+    epoch: Arc<AtomicU32>,
     paired: bool,
     settings: Settings,
     asked: HashSet<(String, String)>,
@@ -175,7 +175,7 @@ impl Home {
         let follow = Arc::new(Orders::default());
         let paired = crate::requests::kept(&ports);
         let stop = Arc::new(AtomicBool::new(false));
-        let epoch = Arc::new(AtomicU64::new(0));
+        let epoch = Arc::new(AtomicU32::new(0));
         let env = Env {
             ports,
             config: config.clone(),

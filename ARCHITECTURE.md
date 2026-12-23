@@ -15,7 +15,7 @@ Open Cardputer is a remote for Open Home. The device is an ESP32-S3 with 512 KB 
 
 `now` is in milliseconds, from any start. A wish is one of `Scan`, `Join { ssid, password }`, `Pair { home }`, `Act(Act)`, `Forget` and `Brightness(percent)`. An `Act` has the shape of an act of the Open Home protocol, and a test reads it with the SDK.
 
-`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `ListBegin`, `ListItem`, `ListEnd`, `ListAbort`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others. A list that comes thing by thing is `ListBegin`, a `ListItem` for each and `ListEnd`: the old things stay until the end, and `ListEnd` drops those that were not told again, keeps the holds and the place of the person, and a `ListAbort` leaves the old things as they were. `Things` takes a whole list at once, for the simulator and the tests.
+`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Online`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `ListBegin`, `ListItem`, `ListEnd`, `ListAbort`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others. A list that comes thing by thing is `ListBegin`, a `ListItem` for each and `ListEnd`: the old things stay until the end, and `ListEnd` drops those that were not told again, keeps the holds and the place of the person, and a `ListAbort` leaves the old things as they were. `Things` takes a whole list at once, for the simulator and the tests.
 
 A runtime with Wi-Fi and TLS has to bring:
 
@@ -97,24 +97,60 @@ Text is Inter in subsets for Latin, Latin Extended and Cyrillic. `ttf-parser` re
 
 ## Firmware
 
-`firmware/` stays outside the workspace, because it builds for the chip in Docker with its own lock file, and depends on `crates/face` and `crates/board`. `crates/board` holds what needs no hardware and is tested on a computer: the map of pins, the decoding of the keyboard matrix, the layers and the repeat of keys, the dimming of the backlight, the battery percent, the retry of Wi-Fi, the ranking of networks, the line of memory, and the frame of the test build. `firmware/` is the glue: the panel over SPI, the keyboard over I2C, the backlight, the battery, Wi-Fi, NVS and TLS.
+`firmware/` stays outside the workspace, because it builds for the chip in Docker with its own lock file, and depends on `crates/face`, `crates/board` and `crates/home`. `crates/board` holds what needs no hardware and is tested on a computer: the map of pins, the decoding of the keyboard matrix, the layers and the repeat of keys, the dimming of the backlight, the battery percent, the retry of Wi-Fi, the ranking of networks, the order of what Wi-Fi tells (an address comes once, a new address comes again, a lost one goes), what a wish is for (the client or the platform), the gate of random bytes, the meaning of a TLS error code, the line of memory, and the frame of the test build. `firmware/` is the glue: the panel over SPI, the keyboard over I2C, the backlight, the battery, Wi-Fi, NVS and TLS.
 
-Three threads with fixed stacks. `ui` (32 KB, core 1) owns the face, which is not `Send`, the canvas and every part that touches the person, and it draws and sends a frame only when the face says that something changed. `net` (16 KB, core 0) owns the radio and talks to `ui` over two channels of plain data. The main thread (8 KB) logs the memory every ten seconds. The task watchdog is 15 seconds.
+Threads with fixed stacks. `ui` (32 KB, core 1) owns the face, which is not `Send`, the canvas and every part that touches the person, and it draws and sends a frame only when the face says that something changed. `net` (16 KB, core 0) owns the radio and talks to `ui` over two channels of plain data. The client of Open Home has two threads of its own, `home-requests` and `home-stream` (16 KB each, core 0, priority 4, the stacks of `Config`), and each search thread (12 KB, at most two at a time) takes its stack from the same configuration. A thread that cannot start is a failed part: the device stays up and shows it. The main thread (8 KB) logs the memory every ten seconds. The task watchdog is 15 seconds and watches only `ui`, which never waits for the network: it hands the client commands that do not block.
+
+What the screen thread does with a wish: the client takes it first, and what it gives back is for the platform, which is a scan, a join of a Wi-Fi or a brightness. Wi-Fi tells the client when it is up with an address (`online`, again when the address is new) and when it is down (`offline`), and tells the face `Online` so that the screen of joining goes on to the search. A thread of the client does what takes time, so the screen never stops for a name, a connection or a handshake.
+
+Forget means the home and not the Wi-Fi: the words on the screen are Disconnect and "Esc to forget it", and the person has not asked to leave the network. The client says goodbye to the portal if it can, erases its three slots, and then the NVS pages are erased and only the brightness and the Wi-Fi are written again. The wipe runs on the one thread that writes the store, after its last write, and holds the lock of NVS, so it never meets a write. A lost connection never stops it. A power cut after the erase and before the rewrite loses the Wi-Fi and leaves a device that starts, because a partition that cannot be opened is erased at the start. The key is not encrypted in flash (see `firmware/README.md`).
+
+Random bytes are good on this chip only while the radio is on. `raw::fill_random` is the one way to the hardware generator, which is private to `raw.rs`, and it draws only while a gate is open. The radio thread opens it with the radio and shuts it when it stops, and bytes drawn while it shut are wiped and drawn again, so no key or nonce can come from the weak source. `crates/board/src/entropy.rs` is the gate and its tests.
 
 A frame goes to the panel in bands of 15 rows through one buffer of 7,200 bytes, because the panel wants the high byte of a pixel first and the canvas holds pixels in the order of the processor. The canvas stays the one screen buffer.
 
-`firmware/src/raw.rs` is the only module with `unsafe`. It holds the random bytes, the heap counters, the watchdog and one TLS connection through `esp-tls`. A portal makes its own certificate, so the chain says nothing about it: the connection gives the SHA-256 of the leaf of that very handshake and the caller compares it with the one kept at pairing. The reason is in the documentation of the module.
+`firmware/src/raw.rs` is the only module with `unsafe`. It holds the random bytes, the heap counters, the watchdog and TLS through `esp-tls`. A portal makes its own certificate, so the chain says nothing about it: the connection gives the SHA-256 of the leaf of that very handshake and the client compares it with the one kept at pairing. A name that a certificate authority signed is trusted by the bundle. The deadline of a connection (`within`) covers the name, the TCP connection and the handshake together: the socket is made here, not by `esp-tls`, and is given to it, and the handshake is driven by steps with a clock of its own, because `esp-tls` bounds only each stall. A timeout is `TimedOut` and never looks like the end of a stream. The reason is in the documentation of the module.
 
 Updates go over USB only. The test build, `--probe`, takes keys and gives the picture of the screen over the USB serial line, and is a cargo feature that no release has.
 
-| What | Bytes |
-| --- | --- |
-| Image of the whole flash, merged | 1,641,056 |
-| The program in its partition of 3,145,728 | 1,575,520 (50.1 %) |
-| Code in flash | 1,058,260 |
-| Read-only data in flash | 399,176 |
-| Code in IRAM | 95,715 |
-| Static data and bss in DRAM | 20,932 and 15,824 |
-| Stacks | 32,768, 16,384 and 8,192 |
+| What | Normal | Probe | Demo |
+| --- | --- | --- | --- |
+| Image of the whole flash, merged | 1,938,464 | 1,862,864 | 1,648,320 |
+| The program in its partition of 3,145,728 | 1,872,928 (59.5 %) | 1,797,328 (57.1 %) | 1,582,784 (50.3 %) |
 
-The sizes come from `scripts/build.sh`. How much heap is left at run time shows on the device in the line of the log, and has not been measured yet.
+The sizes come from `scripts/build.sh`, `scripts/build.sh --probe` and `scripts/build.sh --demo`. The normal image shows the real home. The demo image shows the made-up home of the simulator and has no client, and the probe image is the normal one with the serial line.
+
+### Memory budget
+
+Every number is marked: **built** is read from the image or the sdkconfig, **calculated** comes from the configuration and the sources by hand, and **measured** comes from a test on a computer. Nothing here is measured on the chip yet.
+
+| What | Bytes | How |
+| --- | --- | --- |
+| Internal RAM of the chip | 524,288 | the data sheet |
+| Code in IRAM | 96,007 | built |
+| Static data and bss in DRAM | 20,932 and 17,768 | built |
+| The screen, one buffer | 64,800 | measured |
+| The band buffer of the panel | 7,200 | built |
+| The face with 100 things and the glyph cache | 62,800 | measured |
+| Stack of `ui` | 32,768 | built |
+| Stack of `net` | 16,384 | built |
+| Stack of `home-requests` and of `home-stream` | 16,384 each | built |
+| Stack of the main thread | 8,192 | built |
+| Stacks of two search threads, only while it searches | 24,576 | built |
+| Wi-Fi: 6 static buffers of 1,600 for receiving | 9,600 | calculated |
+| Wi-Fi: up to 16 dynamic buffers to receive and 16 to send, of about 1,600 each, only while data waits | up to 51,200 | calculated |
+| The client at rest | about 8,500 | measured |
+| The client, the peak of the largest list above the face | 31,700 | measured |
+| TLS of one connection, in the handshake | about 40,000 | calculated |
+| TLS of one connection, at rest, with a record of 16 KiB in | about 26,000 | calculated |
+| TLS of two connections | about 52,000 to 80,000 | calculated |
+
+What is resident adds up to about 369,000 bytes (96,007 of IRAM, 38,700 of data, 64,800 of the screen, 7,200 of the band, 62,800 of the face, 90,112 of the stacks and 9,600 of Wi-Fi), which leaves about 155,000 of the 524,288 for the heap that Wi-Fi, lwIP, the client and TLS share. The client takes about 8,500 at rest. **Calculated: about 106,000 to 120,000 bytes left with one connection open, about 66,000 to 94,000 with two, and 51,000 less while the dynamic buffers of Wi-Fi are full.** The chip keeps a part of the 512 KB for the cache and the boot, so the real number is lower, and the first connection to the portal has to prove it with the line `mem` of the probe.
+
+The TLS numbers come from the sdkconfig: the buffer for a record that is read is of 16,384 bytes, and the one for a record that is sent is of 4,096 (`ASYMMETRIC_CONTENT_LEN`), with their headers about 16.8 KB and 4.5 KB, and the rest is the context, the transcript hashes, the key of the exchange and the leaf kept for its fingerprint, about 4 KB at rest and about 18 KB more in the handshake. The buffers are dynamic: the one for reading takes its size from the record that comes and is freed after it, so a connection holds 16.8 KB only while a full record is being read. Two connections are the stream and the requests, and the requests thread lets its own go after 5 seconds without a request, so two together are the exception and not the rule. The search asks two addresses at once, and each one is a TCP connection and a handshake, so two handshakes can run together (about 80,000 bytes of TLS and 24,576 of stacks, calculated), while the stream is not yet open. The budget of 400 ms for a connection in the search is short for a handshake on this chip (see the note below).
+
+The records of the portal fit: its `rustls` has no limit for the size of a fragment, so a record carries up to 16,384 bytes of text, which is what `MBEDTLS_SSL_IN_CONTENT_LEN` takes. A smaller value would break a long list for the portal. The client reads in pieces of at most 7.9 KB and so never needs the whole record in a buffer of its own.
+
+The mbedTLS configuration, in `firmware/sdkconfig.defaults`: client only; TLS 1.3 only (no 1.2, no renegotiation, no tickets); only the exchange `ephemeral`; only the curves `secp256r1`, `secp384r1` and `x25519` (the portal offers `X25519MLKEM768`, `X25519` and `secp256r1`, and the client uses the last two, `secp384r1` stays for the certificates of the bundle); AES, SHA and the big numbers on the hardware. The bundle of certificates of the authorities stays, because a name that an authority signed is trusted by it (`trusted`, as the order of the portal says), and it costs flash and no RAM until a name is checked: the ESP-IDF documentation says about 35 KB for the small bundle, which the sizes above already hold, and it was not measured by itself. A portal at an address of a home network never uses it. Without it `trusted` would be always false, and a home that a person reaches by a public name would only work by its fingerprint.
+
+The search is bound to 400 ms for the TCP connection and the handshake together (`find::CONNECT`). On the chip an elliptic key exchange takes a good part of a second with the software, and the hardware takes the big numbers, so this may be too short and the search may find nothing. It is not changed here, because the contract of the port says that `within` is for all of it. Measure the handshake with the probe command `tls` and raise or split the budget if it takes more.

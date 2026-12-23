@@ -1,7 +1,10 @@
 //! The thread of the screen. It owns the face, the canvas and every part that touches the person:
 //! the panel, the keys, the backlight and the battery. The face is not `Send`, so it is made here
-//! and never leaves. The loop reads the keys, hears the Wi-Fi thread, lets the face tick, and draws
-//! and sends a frame only when the face says that something changed.
+//! and never leaves. The loop reads the keys, hears the Wi-Fi thread, lets the face tick, gives the
+//! wishes of the face to the client of Open Home first and does what comes back, and draws and
+//! sends a frame only when the face says that something changed. Nothing in it waits for the
+//! network: the client sits on two threads of its own and the loop only hands it commands that
+//! never block.
 //!
 //! A part that fails to start is logged and left out: the thread stays up and goes on with the
 //! others, so that the chip does not restart in a loop, the test build can still tell which part
@@ -25,9 +28,11 @@ use open_cardputer_board::backlight::{Dimmer, Wake};
 use open_cardputer_board::battery::Gauge;
 use open_cardputer_board::keyboard::Keyboard;
 use open_cardputer_board::matrix::Event;
-use open_cardputer_board::secret::Secret;
+use open_cardputer_board::route::{Platform, platform};
+use open_cardputer_board::uplink::Change;
 use open_cardputer_face::{Canvas, Colour, Face, HEIGHT, News, Settings, WIDTH, Wish};
 
+use crate::backend::Backend;
 use crate::clock;
 use crate::keypad::Keypad;
 use crate::lcd::Lcd;
@@ -56,9 +61,9 @@ fn news_of(heard: Heard) -> Vec<News> {
     match heard {
         Heard::Networks(networks) => vec![News::Networks(networks)],
         Heard::Joining(name) => vec![News::Joining(name)],
-        Heard::Joined(_) => vec![News::Homes(Vec::new())],
         Heard::JoinFailed => vec![News::JoinFailed],
         Heard::Lost => vec![News::Lost],
+        Heard::Joined(_) | Heard::Uplink(_) => Vec::new(),
     }
 }
 
@@ -82,43 +87,39 @@ struct Hands {
     orders: Sender<Order>,
     store: Store,
     dimmer: Dimmer,
-    #[cfg(feature = "demo")]
-    portal: crate::portal::Portal,
+    backend: Backend,
 }
 
 impl Hands {
-    /// Does what the face wished. `keep` is false for a join whose password came over the line of
-    /// the test build: it is used once and never stored.
+    /// Gives the wishes of the face to the client first, and does what it gives back. `keep` is
+    /// false for a join whose password came over the line of the test build: it is used once and
+    /// never stored.
     fn grant(&mut self, wishes: Vec<Wish>, now: u64, keep: bool) {
         for wish in wishes {
-            match wish {
-                Wish::Scan => {
-                    let _ = self.orders.send(Order::Scan);
-                }
-                Wish::Join { ssid, password } => {
-                    let _ = self.orders.send(Order::Join {
-                        ssid,
-                        password: Secret::new(password),
-                        remember: keep,
-                    });
-                }
-                Wish::Forget => {
-                    let _ = self.orders.send(Order::Forget);
-                    #[cfg(feature = "demo")]
-                    self.portal.wish(Wish::Forget, now);
-                }
-                Wish::Brightness(percent) => {
-                    self.dimmer.set(percent);
-                    let _ = self.store.set_number(BRIGHTNESS, percent);
-                }
-                #[cfg(feature = "demo")]
-                other => self.portal.wish(other, now),
-                #[cfg(not(feature = "demo"))]
-                other => log::warn!("no home yet for {other:?}"),
+            if let Some(rest) = self.backend.wish(wish, now) {
+                self.platform(rest, keep);
             }
         }
-        #[cfg(not(feature = "demo"))]
-        let _ = now;
+    }
+
+    fn platform(&mut self, wish: Wish, keep: bool) {
+        match platform(wish) {
+            Platform::Scan => {
+                let _ = self.orders.send(Order::Scan);
+            }
+            Platform::Join { ssid, password } => {
+                let _ = self.orders.send(Order::Join {
+                    ssid,
+                    password,
+                    remember: keep,
+                });
+            }
+            Platform::Brightness(percent) => {
+                self.dimmer.set(percent);
+                let _ = self.store.set_number(BRIGHTNESS, percent);
+            }
+            Platform::Nothing => log::warn!("a wish that nobody took"),
+        }
     }
 }
 
@@ -134,7 +135,14 @@ fn mark_failures(canvas: &mut Canvas, failed: usize) {
 }
 
 /// Runs the screen thread for ever.
-pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<Heard>) {
+pub fn run(
+    parts: Parts,
+    store: Store,
+    backend: impl FnOnce(u64) -> Backend,
+    mut failed: Vec<&'static str>,
+    orders: Sender<Order>,
+    heard: Receiver<Heard>,
+) {
     raw::watch_this_thread();
     let Parts {
         pins,
@@ -145,8 +153,6 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
         #[cfg(feature = "probe")]
         usb_serial,
     } = parts;
-    let mut failed: Vec<&'static str> = Vec::new();
-
     #[cfg(feature = "probe")]
     let mut probe = crate::probe::Probe::new(usb_serial, pins.gpio19, pins.gpio20);
     #[cfg(feature = "probe")]
@@ -192,12 +198,7 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
         orders,
         store,
         dimmer: Dimmer::new(now, brightness),
-        #[cfg(feature = "demo")]
-        portal: {
-            let mut portal = crate::portal::Portal::new(now);
-            portal.due(u64::MAX);
-            portal
-        },
+        backend: backend(now),
     };
     let mut next_battery = now;
     let mut drawn = false;
@@ -230,25 +231,17 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
         }
 
         while let Ok(item) = heard.try_recv() {
-            #[cfg(feature = "demo")]
-            if let Heard::Joined(ssid) = &item {
-                hands.portal.wish(
-                    Wish::Join {
-                        ssid: ssid.clone(),
-                        password: String::new(),
-                    },
-                    now,
-                );
-                continue;
-            }
-            for news in news_of(item) {
-                wishes.extend(face.hear(news, now));
-            }
-        }
-        #[cfg(feature = "demo")]
-        for news in hands.portal.due(now) {
-            if !matches!(news, News::Joining(_)) {
-                wishes.extend(face.hear(news, now));
+            match item {
+                Heard::Joined(ssid) => {
+                    wishes.extend(hands.backend.joined(ssid, &mut face, now));
+                }
+                Heard::Uplink(Change::Online(address)) => hands.backend.online(address, now),
+                Heard::Uplink(Change::Offline) => hands.backend.offline(),
+                other => {
+                    for news in news_of(other) {
+                        wishes.extend(face.hear(news, now));
+                    }
+                }
             }
         }
 
@@ -311,6 +304,9 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
         }
 
         hands.grant(wishes, now, keep);
+        for wish in hands.backend.poll(&mut face, now) {
+            hands.platform(wish, keep);
+        }
         #[cfg(feature = "probe")]
         typed.settle(face.screen());
 

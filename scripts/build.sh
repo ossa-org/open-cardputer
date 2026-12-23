@@ -3,8 +3,9 @@
 # computer and nothing is flashed. The repository is mounted read-only, without .git, and only
 # dist/ can be written.
 #
-#   scripts/build.sh                 the image with the made-up home (feature "demo")
-#   scripts/build.sh --probe         the test build, image dist/open-cardputer-probe.bin
+#   scripts/build.sh                 the image that shows the real home, dist/open-cardputer.bin
+#   scripts/build.sh --probe         the test build with the real home, dist/open-cardputer-probe.bin
+#   scripts/build.sh --demo          the image with the made-up home (feature "demo"), dist/open-cardputer-demo.bin
 #   scripts/build.sh --check         the clippy check for the chip, no image
 set -euo pipefail
 
@@ -15,6 +16,7 @@ mode=release
 for argument in "$@"; do
   case "$argument" in
     --probe) mode=probe ;;
+    --demo) mode=demo ;;
     --check) mode=check ;;
     *) echo "unknown option: $argument" >&2; exit 2 ;;
   esac

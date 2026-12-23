@@ -5,6 +5,9 @@
 //!   functions with no pointer that outlives the call;
 //! - one TLS connection through `esp-tls` that keeps the certificate of the server it spoke with.
 //!
+//! Random bytes leave this module only through a [`Gate`] of the radio: the call into the hardware
+//! generator is private, so no caller can draw a byte while the radio is off.
+//!
 //! # Why the chain is not trusted for a self-made certificate
 //!
 //! A portal of Open Home is a box in a house and makes its own certificate, which no authority
@@ -21,15 +24,32 @@
 
 use core::ffi::{CStr, c_void};
 use core::fmt;
+use std::ffi::CString;
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::os::fd::IntoRawFd;
+use std::sync::mpsc::channel;
+use std::thread::{Builder, sleep};
+use std::time::{Duration, Instant};
 
 use esp_idf_svc::sys;
+use open_cardputer_board::entropy::Gate;
 use sha2::{Digest, Sha256};
 
-/// Fills a buffer with random bytes from the hardware generator. They are random in the sense
-/// that a key may be made of them only while the radio of Wi-Fi is on, since the generator takes
-/// its noise from it.
-pub fn fill_random(buffer: &mut [u8]) {
+const WAIT_FOR_RADIO: Duration = Duration::from_millis(20);
+const RESOLVER_STACK: usize = 6 * 1024;
+const LONGEST_SLICE_MS: u64 = 100;
+const TIMED_OUT: i32 = -1;
+
+fn hardware_random(buffer: &mut [u8]) {
     unsafe { sys::esp_fill_random(buffer.as_mut_ptr().cast::<c_void>(), buffer.len()) }
+}
+
+/// Fills a buffer with random bytes from the hardware generator. They are random only while the
+/// radio of Wi-Fi is on, since the generator takes its noise from it, so the bytes come through
+/// the `gate` of the radio: the generator is not called while the gate is shut, and bytes drawn
+/// while it shut are thrown away. The call waits for the radio and cannot fail.
+pub fn fill_random(gate: &Gate, buffer: &mut [u8]) {
+    gate.fill(buffer, hardware_random, || sleep(WAIT_FOR_RADIO));
 }
 
 /// The bytes of heap that are free, the largest block that is free, and the least that were free
@@ -47,6 +67,19 @@ pub fn heap() -> (usize, usize, usize) {
 /// The bytes that the stack of the calling thread has never used, at its worst so far.
 pub fn stack_left() -> usize {
     unsafe { sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) as usize }
+}
+
+/// The bytes that the stack of the task named `name` has never used, at its worst so far, or 0 when
+/// no such task runs.
+pub fn stack_left_of(name: &CStr) -> usize {
+    unsafe {
+        let task = sys::xTaskGetHandle(name.as_ptr());
+        if task.is_null() {
+            0
+        } else {
+            sys::uxTaskGetStackHighWaterMark(task) as usize
+        }
+    }
 }
 
 /// Puts the calling thread under the task watchdog. It has to call [`feed_watchdog`] more often
@@ -104,6 +137,13 @@ impl fmt::Display for TlsError {
 
 impl std::error::Error for TlsError {}
 
+impl TlsError {
+    /// Whether the deadline of a connect ran out, in the name, the TCP connection or the handshake.
+    pub fn is_timeout(&self) -> bool {
+        self.code == TIMED_OUT
+    }
+}
+
 /// What the server showed in the handshake of one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
@@ -136,42 +176,174 @@ pub struct Tls {
 
 unsafe impl Send for Tls {}
 
+fn os_code(error: &std::io::Error) -> i32 {
+    error.raw_os_error().unwrap_or(0)
+}
+
+/// The IPv4 address of `host`: an address as text is taken as it is, a name is asked for in a
+/// thread of its own so that the wait ends at the deadline however long the resolver takes.
+fn resolve(host: &str, port: u16, within: Duration) -> Result<SocketAddr, TlsError> {
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(address, port));
+    }
+    let (send, receive) = channel();
+    let name = host.to_owned();
+    let started = Builder::new().stack_size(RESOLVER_STACK).spawn(move || {
+        let found = (name.as_str(), port)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut list| list.find(SocketAddr::is_ipv4));
+        let _ = send.send(found);
+    });
+    if started.is_err() {
+        return Err(TlsError {
+            stage: "name",
+            code: sys::ESP_ERR_NO_MEM,
+        });
+    }
+    match receive.recv_timeout(within) {
+        Ok(Some(address)) => Ok(address),
+        Ok(None) => Err(TlsError {
+            stage: "name",
+            code: 0,
+        }),
+        Err(_) => Err(TlsError {
+            stage: "name",
+            code: TIMED_OUT,
+        }),
+    }
+}
+
+fn left(deadline: Instant, stage: &'static str) -> Result<Duration, TlsError> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or(TlsError {
+            stage,
+            code: TIMED_OUT,
+        })
+}
+
+fn wait_readable(socket: i32, most: Duration) {
+    let slice = most.as_millis().min(u128::from(LONGEST_SLICE_MS)) as i32;
+    let mut watched = sys::pollfd {
+        fd: socket,
+        events: sys::POLLIN as i16,
+        revents: 0,
+    };
+    unsafe {
+        sys::lwip_poll(&mut watched, 1, slice.max(1));
+    }
+}
+
 impl Tls {
-    /// Connects to `host` and `port` and finishes the handshake within `timeout_ms`.
-    pub fn connect(host: &str, port: u16, timeout_ms: u32) -> Result<(Self, Peer), TlsError> {
+    /// Connects to `host` and `port`, and finishes the handshake, all within `within`: the name, the
+    /// TCP connection and the handshake share one deadline. The connection is made by the standard
+    /// library so that a closed port or a silent host fails on time and costs no TLS, and the
+    /// handshake runs on a socket that does not block, so that a server that sends a byte now and
+    /// then cannot hold it past the deadline. The chain is checked against the name only when
+    /// `host` is a name: a bare address cannot be trusted by a chain, so `trusted` is then false.
+    pub fn connect(host: &str, port: u16, within: Duration) -> Result<(Self, Peer), TlsError> {
+        let deadline = Instant::now() + within;
+        let address = resolve(host, port, within)?;
+        let stream = TcpStream::connect_timeout(&address, left(deadline, "tcp")?).map_err(|error| TlsError {
+            stage: "tcp",
+            code: if error.kind() == std::io::ErrorKind::TimedOut {
+                TIMED_OUT
+            } else {
+                os_code(&error)
+            },
+        })?;
+        stream.set_nonblocking(true).map_err(|error| TlsError {
+            stage: "socket",
+            code: os_code(&error),
+        })?;
+        let _ = stream.set_nodelay(true);
+        let socket = stream.into_raw_fd();
         let raw = unsafe { sys::esp_tls_init() };
         if raw.is_null() {
+            unsafe { sys::lwip_close(socket) };
             return Err(TlsError {
                 stage: "init",
                 code: sys::ESP_ERR_NO_MEM,
             });
         }
         let this = Self { raw };
-        let config = sys::esp_tls_cfg {
-            crt_bundle_attach: Some(attach),
-            timeout_ms: timeout_ms as i32,
-            ..Default::default()
-        };
-        let done = unsafe {
-            sys::esp_tls_conn_new_sync(
-                host.as_ptr().cast(),
-                host.len() as i32,
-                i32::from(port),
-                &config,
-                this.raw,
-            )
-        };
-        if done != 1 {
+        let set = unsafe { sys::esp_tls_set_conn_sockfd(raw, socket) };
+        if set != sys::ESP_OK {
+            unsafe { sys::lwip_close(socket) };
             return Err(TlsError {
-                stage: "handshake",
-                code: done,
+                stage: "socket",
+                code: set,
             });
         }
-        let peer = this.peer()?;
+        let named = host.parse::<IpAddr>().is_err();
+        let name = CString::new(host).map_err(|_| TlsError {
+            stage: "name",
+            code: 0,
+        })?;
+        let config = sys::esp_tls_cfg {
+            crt_bundle_attach: Some(attach),
+            common_name: name.as_ptr(),
+            skip_common_name: !named,
+            ..Default::default()
+        };
+        unsafe { sys::esp_tls_set_conn_state(raw, sys::esp_tls_conn_state_ESP_TLS_CONNECTING) };
+        loop {
+            let step = unsafe {
+                sys::esp_tls_conn_new_async(
+                    host.as_ptr().cast(),
+                    host.len() as i32,
+                    i32::from(port),
+                    &config,
+                    raw,
+                )
+            };
+            match step {
+                1 => break,
+                0 => wait_readable(socket, left(deadline, "handshake")?),
+                _ => {
+                    return Err(TlsError {
+                        stage: "handshake",
+                        code: this.last_code(),
+                    });
+                }
+            }
+        }
+        this.block(socket)?;
+        let peer = this.peer(named)?;
         Ok((this, peer))
     }
 
-    fn peer(&self) -> Result<Peer, TlsError> {
+    fn last_code(&self) -> i32 {
+        let mut handle: sys::esp_tls_error_handle_t = core::ptr::null_mut();
+        let (mut code, mut flags) = (0, 0);
+        unsafe {
+            if sys::esp_tls_get_error_handle(self.raw, &mut handle) == sys::ESP_OK
+                && !handle.is_null()
+                && sys::esp_tls_get_and_clear_last_error(handle, &mut code, &mut flags) == sys::ESP_OK
+            {
+                return code;
+            }
+        }
+        0
+    }
+
+    fn block(&self, socket: i32) -> Result<(), TlsError> {
+        let flags = unsafe { sys::lwip_fcntl(socket, sys::F_GETFL as i32, 0) };
+        let set = unsafe {
+            sys::lwip_fcntl(socket, sys::F_SETFL as i32, flags & !(sys::O_NONBLOCK as i32))
+        };
+        if flags < 0 || set < 0 {
+            return Err(TlsError {
+                stage: "socket",
+                code: set,
+            });
+        }
+        Ok(())
+    }
+
+    fn peer(&self, named: bool) -> Result<Peer, TlsError> {
         let ssl = unsafe { sys::esp_tls_get_ssl_context(self.raw) }.cast::<sys::mbedtls_ssl_context>();
         if ssl.is_null() {
             return Err(TlsError {
@@ -197,12 +369,13 @@ impl Tls {
         let flags = unsafe { sys::mbedtls_ssl_get_verify_result(ssl) };
         Ok(Peer {
             leaf_sha256: Sha256::digest(bytes).into(),
-            trusted: flags == 0,
+            trusted: named && flags == 0,
         })
     }
 
-    /// Sets how long a read may wait, in milliseconds. 0 waits for ever.
-    pub fn set_read_timeout(&mut self, milliseconds: u32) -> Result<(), TlsError> {
+    /// Sets how long a read or a write may wait, in milliseconds. A wait that runs out is an error
+    /// of the call and not the end of the connection. 0 would wait for ever, so it is made 1.
+    pub fn set_timeout(&mut self, milliseconds: u32) -> Result<(), TlsError> {
         let mut socket = -1;
         let result = unsafe { sys::esp_tls_get_conn_sockfd(self.raw, &mut socket) };
         if result != sys::ESP_OK || socket < 0 {
@@ -211,49 +384,46 @@ impl Tls {
                 code: result,
             });
         }
+        let milliseconds = milliseconds.max(1);
         let timeout = sys::timeval {
             tv_sec: (milliseconds / 1000) as _,
             tv_usec: ((milliseconds % 1000) * 1000) as _,
         };
-        let set = unsafe {
-            sys::lwip_setsockopt(
-                socket,
-                sys::SOL_SOCKET as i32,
-                sys::SO_RCVTIMEO as i32,
-                (&raw const timeout).cast::<c_void>(),
-                core::mem::size_of::<sys::timeval>() as u32,
-            )
-        };
-        if set == 0 {
-            Ok(())
-        } else {
-            Err(TlsError {
-                stage: "timeout",
-                code: set,
-            })
+        for option in [sys::SO_RCVTIMEO, sys::SO_SNDTIMEO] {
+            let set = unsafe {
+                sys::lwip_setsockopt(
+                    socket,
+                    sys::SOL_SOCKET as i32,
+                    option as i32,
+                    (&raw const timeout).cast::<c_void>(),
+                    core::mem::size_of::<sys::timeval>() as u32,
+                )
+            };
+            if set != 0 {
+                return Err(TlsError {
+                    stage: "timeout",
+                    code: set,
+                });
+            }
         }
+        Ok(())
     }
 
-    /// Reads what is there, at most `buffer.len()` bytes. 0 is the end of the connection.
-    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, TlsError> {
+    /// Reads what is there, at most `buffer.len()` bytes, and gives the number, or the code of
+    /// ESP-TLS as a negative number. 0 is the end of the connection.
+    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, i32> {
         let got = unsafe {
             sys::esp_tls_conn_read(self.raw, buffer.as_mut_ptr().cast::<c_void>(), buffer.len())
         };
-        usize::try_from(got).map_err(|_| TlsError {
-            stage: "read",
-            code: got as i32,
-        })
+        usize::try_from(got).map_err(|_| got as i32)
     }
 
-    /// Writes some of the bytes and tells how many.
-    pub fn write(&mut self, buffer: &[u8]) -> Result<usize, TlsError> {
+    /// Writes some of the bytes and tells how many, or the code of ESP-TLS as a negative number.
+    pub fn write(&mut self, buffer: &[u8]) -> Result<usize, i32> {
         let put = unsafe {
             sys::esp_tls_conn_write(self.raw, buffer.as_ptr().cast::<c_void>(), buffer.len())
         };
-        usize::try_from(put).map_err(|_| TlsError {
-            stage: "write",
-            code: put as i32,
-        })
+        usize::try_from(put).map_err(|_| put as i32)
     }
 }
 

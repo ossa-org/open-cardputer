@@ -1,9 +1,10 @@
-//! What the device keeps in flash: the Wi-Fi network and its password, the brightness and, later,
-//! the keys of the home. It is NVS, one namespace, behind a lock so that every thread can use it.
+//! What the device keeps in flash: the Wi-Fi network and its password, the brightness and the keys
+//! of the home. It is NVS, one namespace, behind a lock so that every thread can use it.
 //!
 //! NVS is not encrypted, and neither is the flash, so whoever holds the device can read all of it
-//! over USB (`firmware/README.md`, "Storage"). [`Store::wipe`] is the way to forget: it erases the
-//! pages of NVS and not only the keys, because a key that is removed leaves its old text in flash.
+//! over USB (`firmware/README.md`, "Storage"). [`Store::wipe`] is the way to forget a home: it erases
+//! the pages of NVS and not only the keys, because a key that is removed leaves its old text in
+//! flash.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -72,8 +73,9 @@ impl Store {
         self.with(|nvs| nvs.set_str(key, value))
     }
 
-    #[allow(dead_code)]
-    pub fn bytes(&self, key: &str) -> Option<Vec<u8>> {
+    /// What is kept under `key`, nothing if it is not there, and an error if NVS could not be read,
+    /// which is not the same as nothing.
+    pub fn bytes(&self, key: &str) -> Result<Option<Vec<u8>>, EspError> {
         self.with(|nvs| {
             let Some(length) = nvs.blob_len(key)? else {
                 return Ok(None);
@@ -85,13 +87,15 @@ impl Store {
                 buffer
             }))
         })
-        .ok()
-        .flatten()
     }
 
-    #[allow(dead_code)]
     pub fn set_bytes(&self, key: &str, value: &[u8]) -> Result<(), EspError> {
         self.with(|nvs| nvs.set_blob(key, value))
+    }
+
+    /// Removes a key of any kind. It is not an error that it is not there.
+    pub fn remove(&self, key: &str) -> Result<(), EspError> {
+        self.with(|nvs| nvs.remove(key).map(|_| ()))
     }
 
     pub fn number(&self, key: &str) -> Option<u8> {
@@ -103,16 +107,26 @@ impl Store {
     }
 
     /// Erases everything that is kept, for real: the pages of NVS are erased and made again, so
-    /// that no old text is left in flash. The numbers named in `keep`, such as the brightness, are
-    /// written back. Anything that a later stage keeps, such as the keys of the home, goes the same
-    /// way.
-    pub fn wipe(&self, keep: &[&str]) -> Result<(), EspError> {
+    /// that no old text is left in flash. The numbers named in `numbers` and the texts named in
+    /// `texts`, such as the brightness and the Wi-Fi network, are written back. A cut of the power
+    /// after the erase and before the write back loses them and leaves an empty NVS that the next
+    /// start opens, since an empty partition is made again by [`take`]. The lock is held for the
+    /// whole of it, so nothing else of the program writes meanwhile.
+    pub fn wipe(&self, numbers: &[&str], texts: &[&str]) -> Result<(), EspError> {
         let mut guard = self.lock();
-        let kept: Vec<(&str, u8)> = keep
+        let kept_numbers: Vec<(&str, u8)> = numbers
             .iter()
             .filter_map(|key| {
                 let value = guard.as_ref()?.get_u8(key).ok().flatten()?;
                 Some((*key, value))
+            })
+            .collect();
+        let kept_texts: Vec<(&str, String)> = texts
+            .iter()
+            .filter_map(|key| {
+                let mut buffer = [0u8; LONGEST];
+                let value = guard.as_ref()?.get_str(key, &mut buffer).ok().flatten()?;
+                Some((*key, value.to_owned()))
             })
             .collect();
         drop(guard.take());
@@ -120,8 +134,11 @@ impl Store {
             return Err(error);
         }
         let nvs = EspNvs::new(self.0.partition.clone(), NAMESPACE, true)?;
-        for (key, value) in kept {
+        for (key, value) in kept_numbers {
             let _ = nvs.set_u8(key, value);
+        }
+        for (key, value) in &kept_texts {
+            let _ = nvs.set_str(key, value);
         }
         *guard = Some(nvs);
         Ok(())

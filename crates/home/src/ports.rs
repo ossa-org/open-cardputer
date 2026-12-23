@@ -50,6 +50,13 @@ pub trait Store: Send + Sync {
 
     /// Forgets a slot.
     fn erase(&self, slot: Slot) -> io::Result<()>;
+
+    /// Called when the client has erased every slot to forget the home, on the thread that writes
+    /// the slots, so nothing of the client is written while it runs. A medium that keeps the old
+    /// bytes after an erase, such as flash, clears them here. Nothing is to be left of the slots.
+    fn sweep(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A source of random bytes that is good for keys and nonces.

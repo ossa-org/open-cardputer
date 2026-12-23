@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::ports::{Clock, Connection};
@@ -64,7 +64,7 @@ pub(crate) struct Http {
     close: bool,
     deadline: Option<u64>,
     idle: Option<u64>,
-    watch: Option<(Arc<AtomicU64>, u64)>,
+    watch: Option<(Arc<AtomicU32>, u64)>,
 }
 
 impl std::fmt::Debug for Http {
@@ -116,7 +116,7 @@ impl Http {
     }
 
     /// Ends every wait as soon as `epoch` is no longer `mine`.
-    pub fn watch(&mut self, epoch: Arc<AtomicU64>, mine: u64) {
+    pub fn watch(&mut self, epoch: Arc<AtomicU32>, mine: u64) {
         self.watch = Some((epoch, mine));
     }
 
@@ -126,7 +126,7 @@ impl Http {
                 return Err(Fail::Stopped);
             }
             if let Some((epoch, mine)) = &self.watch
-                && epoch.load(Ordering::SeqCst) != *mine
+                && u64::from(epoch.load(Ordering::SeqCst)) != *mine
             {
                 return Err(Fail::Stopped);
             }

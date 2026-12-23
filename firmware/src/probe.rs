@@ -3,6 +3,8 @@
 //! the picture of the screen where a password is typed is a grey one, and `tls` answers with the
 //! hash of a public certificate only.
 
+use std::time::Duration;
+
 use esp_idf_svc::hal::gpio::{Gpio19, Gpio20};
 use esp_idf_svc::hal::usb_serial::{UsbSerialConfig, UsbSerialDriver, USB_SERIAL};
 
@@ -13,7 +15,7 @@ use crate::raw;
 
 const LONGEST_LINE: usize = 160;
 const SEND_TICKS: u32 = 100;
-const TLS_TIMEOUT_MS: u32 = 8_000;
+const TLS_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The serial line of the test build.
 pub struct Probe {
@@ -99,7 +101,7 @@ impl Probe {
     /// while the connection is open.
     pub fn tls(&mut self, host: &str, port: u16) {
         raw::leave_watchdog();
-        let result = raw::Tls::connect(host, port, TLS_TIMEOUT_MS);
+        let result = raw::Tls::connect(host, port, TLS_TIMEOUT);
         raw::watch_this_thread();
         match result {
             Ok((_connection, peer)) => {

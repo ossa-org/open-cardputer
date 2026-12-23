@@ -32,11 +32,20 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 pub struct MemoryStore {
     slots: Mutex<BTreeMap<&'static str, Vec<u8>>>,
     refusing: Mutex<usize>,
+    swept: Mutex<Vec<usize>>,
 }
 
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How many slots were held at each call of `sweep`.
+    pub fn swept(&self) -> Vec<usize> {
+        self.swept
+            .lock()
+            .map(|list| list.clone())
+            .unwrap_or_default()
     }
 
     /// Makes the next `count` writes fail, like a flash that is full for a while.
@@ -68,6 +77,19 @@ impl Store for MemoryStore {
     fn erase(&self, slot: Slot) -> io::Result<()> {
         let mut slots = self.slots.lock().map_err(|_| io::Error::other("lock"))?;
         slots.remove(name(slot));
+        Ok(())
+    }
+
+    fn sweep(&self) -> io::Result<()> {
+        let held = self
+            .slots
+            .lock()
+            .map_err(|_| io::Error::other("lock"))?
+            .len();
+        self.swept
+            .lock()
+            .map_err(|_| io::Error::other("lock"))?
+            .push(held);
         Ok(())
     }
 }

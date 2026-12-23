@@ -4,7 +4,7 @@
 //! kept its old certificate across a renewal stops being used.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -77,7 +77,7 @@ pub(crate) struct Env {
     pub ports: Ports,
     pub config: Config,
     pub stop: Arc<AtomicBool>,
-    pub epoch: Arc<AtomicU64>,
+    pub epoch: Arc<AtomicU32>,
     pub trust: Arc<std::sync::Mutex<Vec<[u8; 32]>>>,
 }
 
@@ -213,11 +213,15 @@ impl Env {
     }
 
     pub fn epoch(&self) -> u64 {
-        self.epoch.load(std::sync::atomic::Ordering::SeqCst)
+        u64::from(self.epoch.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     pub fn bump(&self) -> u64 {
-        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+        u64::from(
+            self.epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .wrapping_add(1),
+        )
     }
 
     pub fn nonce(&self) -> String {

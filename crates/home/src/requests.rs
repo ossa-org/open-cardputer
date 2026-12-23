@@ -667,7 +667,9 @@ impl Requests {
         }
         self.key = None;
         self.kept = None;
+        self.unsaved = false;
         self.shown = None;
+        let _ = self.env.ports.store.sweep();
         self.begin();
     }
 

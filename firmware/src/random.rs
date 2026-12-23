@@ -1,24 +1,28 @@
-//! Random bytes for keys. The generator of the chip is random only while the radio of Wi-Fi is on,
-//! because it takes its noise from there, so a key is made only after the radio started.
+//! Random bytes for keys and nonces. The generator of the chip is random only while the radio of
+//! Wi-Fi is on, because it takes its noise from there. The gate of the radio makes a bad byte
+//! impossible: [`raw::fill_random`] is the only way to the generator and it takes the gate, which
+//! the Wi-Fi thread opens after the radio started and shuts when the radio is dropped. A caller
+//! that comes while it is shut waits, so a key is never made of the bad source and the port
+//! never fails.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use open_cardputer_board::entropy::Gate;
+use open_cardputer_home::ports::Random;
 
 use crate::raw;
 
-static RADIO: AtomicBool = AtomicBool::new(false);
+static RADIO: Gate = Gate::new();
 
 /// Tells that the radio is on, or off again.
 pub fn radio(on: bool) {
-    RADIO.store(on, Ordering::SeqCst);
+    RADIO.set(on);
 }
 
-/// `N` random bytes, or nothing while the radio is off.
-#[allow(dead_code)]
-pub fn bytes<const N: usize>() -> Option<[u8; N]> {
-    if !RADIO.load(Ordering::SeqCst) {
-        return None;
+/// The hardware generator, behind the gate of the radio.
+#[derive(Debug, Clone, Copy)]
+pub struct Hardware;
+
+impl Random for Hardware {
+    fn fill(&self, bytes: &mut [u8]) {
+        raw::fill_random(&RADIO, bytes);
     }
-    let mut bytes = [0u8; N];
-    raw::fill_random(&mut bytes);
-    Some(bytes)
 }

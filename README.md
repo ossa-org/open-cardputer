@@ -15,7 +15,7 @@ A remote for [Open Home](https://github.com/ossa-org/open-home), on the M5Stack 
 </div>
 
 > [!NOTE]
-> The program for the device is here, and it is not tried on a device yet. It shows a made-up home over a real Wi-Fi. Pairing with a real Open Home comes next. Every screen and every key also works in a simulator on your computer.
+> The program for the device is here and talks to a real Open Home, and it is not tried on a device yet. Every screen and every key also works in a simulator on your computer.
 
 ## Why
 
@@ -92,7 +92,16 @@ scripts/build.sh
 scripts/flash.sh --first
 ```
 
-Later updates are `scripts/flash.sh`, which keeps the Wi-Fi.
+Later updates are `scripts/flash.sh`, which keeps the Wi-Fi and the pairing.
+
+To pair it with your Open Home:
+
+1. Join your Wi-Fi on the device: choose the network and type the password.
+2. The device finds the portals on the network. Choose yours, or type its address when none is found.
+3. The device shows a short code. In Open Home, go to You, Devices, press Add device within 5 minutes, and type the code with your password.
+4. The things of your home appear. Walk through them with ↑ and ↓.
+
+To make the device forget the home, choose Disconnect on its last card. The Wi-Fi stays. `scripts/build.sh --demo` makes an image with a made-up home instead, to try the keys without a portal.
 
 The Wi-Fi password, and later the keys of the home, are stored on the device without encryption. Whoever holds the device can read them over USB. If you lose it, remove it in Open Home and change the Wi-Fi password. Before you give it away, erase its flash. [firmware/README.md](firmware/README.md#storage) says how.
 
