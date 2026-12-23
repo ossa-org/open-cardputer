@@ -15,7 +15,7 @@ A remote for [Open Home](https://github.com/ossa-org/open-home), on the M5Stack 
 </div>
 
 > [!NOTE]
-> There is no release yet, so you build the image yourself. It has run on a Cardputer with a test portal: it paired, changed a lamp and came back after restarts. Nobody has tried a Cardputer ADV or a home with many things yet, and a [report](https://github.com/ossa-org/open-cardputer/issues/new?template=device.yml) helps. It needs Open Home 0.2.0 or newer.
+> This is an early version. It runs on a Cardputer v1.1 in a real home, with lamps, the weather and a router. Nobody has tried a Cardputer ADV yet, and a [report](https://github.com/ossa-org/open-cardputer/issues/new?template=device.yml) helps. It needs Open Home 0.2.0 or newer.
 
 ## Why
 
@@ -85,14 +85,20 @@ A window opens with the screen, enlarged. It takes the arrows, Enter for OK, Tab
 
 On Linux the window needs a few libraries. The [CI workflow](.github/workflows/ci.yml) has the line that installs them on Ubuntu.
 
-To put it on a Cardputer, you need [Docker](https://www.docker.com) and a USB cable, and nothing else is installed on your computer. Back up the factory flash first, as [firmware/README.md](firmware/README.md) says, then:
+To put it on a Cardputer, you need a USB cable and [uv](https://docs.astral.sh/uv/), `esptool` or `espflash`. The first flash overwrites everything on the device, so back up the factory flash first, as [firmware/README.md](firmware/README.md#before-the-first-flash) says. Then, in the folder of the repository, get the image of the [newest release](https://github.com/ossa-org/open-cardputer/releases/latest) and write it:
 
 ```bash
-scripts/build.sh
-scripts/flash.sh --first
+curl -fLO https://github.com/ossa-org/open-cardputer/releases/latest/download/open-cardputer.bin
+scripts/flash.sh --first open-cardputer.bin
 ```
 
-Later updates are `scripts/flash.sh`, which keeps the Wi-Fi and the pairing.
+To update, get the new image and leave out `--first`. The Wi-Fi and the pairing stay:
+
+```bash
+scripts/flash.sh open-cardputer.bin
+```
+
+To build the image yourself, run `scripts/build.sh`. It needs [Docker](https://www.docker.com), and `scripts/flash.sh` takes its image when you name none.
 
 To pair it with your Open Home:
 
@@ -101,7 +107,7 @@ To pair it with your Open Home:
 3. The device shows a short code. In Open Home, go to You, Devices, press Add device within 5 minutes, and type the code with your password.
 4. The things of your home appear. Walk through them with ↑ and ↓.
 
-To make the device forget the home, choose Disconnect on its last card. The Wi-Fi stays. `scripts/build.sh --demo` makes an image with a made-up home instead, to try the keys without a portal.
+To make the device forget the home, choose Disconnect on its last card. The Wi-Fi stays. `open-cardputer-demo.bin` of a release has a made-up home instead, to try the keys without a portal.
 
 The Wi-Fi password and the key of the device are stored on it without encryption, and [this is why](docs/decisions/unencrypted-flash.md). Whoever holds the device can read them over USB. If you lose it, remove it in Open Home and change the Wi-Fi password. Before you give it away, erase its flash. [firmware/README.md](firmware/README.md#storage) says how.
 
