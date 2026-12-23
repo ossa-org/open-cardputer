@@ -98,6 +98,9 @@ impl Words {
     }
 
     pub fn speak(&mut self, language: Language) {
+        if language != self.language {
+            self.plugins.clear();
+        }
         self.language = language;
         self.own = FILES
             .iter()
@@ -106,14 +109,24 @@ impl Words {
             .unwrap_or_default();
     }
 
-    /// Takes the translations that the runtime brings for texts of plugins.
+    /// Takes the translations that the runtime brings for texts of plugins, besides the ones that it
+    /// brought before.
     pub fn learn(&mut self, translations: impl IntoIterator<Item = (String, String)>) {
-        self.plugins = translations
+        let new: Vec<(Box<str>, Box<str>)> = translations
             .into_iter()
             .filter(|(english, _)| english.len() <= crate::model::MAX_TEXT)
             .take(MAX_TRANSLATIONS)
             .map(|(english, other)| (english.into(), crate::model::short(&other)))
             .collect();
+        if self.plugins.len() + new.len() > MAX_TRANSLATIONS {
+            self.plugins.clear();
+        }
+        self.plugins.extend(new);
+    }
+
+    /// Whether a text of a plugin has a translation.
+    pub fn knows(&self, text: &str) -> bool {
+        self.plugins.contains_key(text)
     }
 
     /// A word of the interface. The English text is the key.
@@ -175,6 +188,16 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_language_forgets_the_translations_of_plugins_and_the_same_one_keeps_them() {
+        let mut words = Words::new(Language::Pl);
+        words.learn([("Kitchen".to_owned(), "Kuchnia".to_owned())]);
+        words.speak(Language::Pl);
+        assert!(words.knows("Kitchen"));
+        words.speak(Language::De);
+        assert!(!words.knows("Kitchen"));
+    }
 
     fn keys(text: &str) -> Vec<String> {
         let map: BTreeMap<String, String> = serde_json::from_str(text).expect("json");

@@ -13,6 +13,8 @@ workspace = true
 
 [dependencies]
 open-cardputer-face = { workspace = true, features = ["demo"] }
+open-cardputer-home.workspace = true
+open-cardputer-host.workspace = true
 minifb = "0.28"
 png.workspace = true
 serde_json.workspace = true

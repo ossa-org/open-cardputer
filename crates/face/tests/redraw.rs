@@ -34,7 +34,7 @@ fn lamp(on: bool) -> Thing {
 }
 
 fn news(which: u64) -> News {
-    match which % 16 {
+    match which % 22 {
         0 => News::Networks(vec![network("Attic"), network("Garden")]),
         1 => News::Networks(Vec::new()),
         2 => News::Joining("Attic".into()),
@@ -56,6 +56,12 @@ fn news(which: u64) -> News {
             percent: 40,
             charging: false,
         },
+        15 => News::Unpaired,
+        16 => News::Stranger,
+        17 => News::ListBegin,
+        18 => News::ListItem(lamp(true)),
+        19 => News::ListEnd,
+        20 => News::ListAbort,
         _ => News::Settings(Settings::default()),
     }
 }
@@ -115,7 +121,7 @@ fn a_picture_that_is_out_of_date_is_always_said_to_have_changed() {
 
 #[test]
 fn a_typed_password_does_not_stay_in_the_picture_when_the_screen_goes() {
-    for next in [0, 1, 2, 4, 5, 7, 8, 9] {
+    for next in [0, 1, 2, 4, 5, 7, 8, 9, 15, 16] {
         let mut rig = Rig::home();
         rig.face = Face::new(Settings::default());
         rig.hear(news(0));

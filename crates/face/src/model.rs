@@ -47,12 +47,7 @@ pub enum Level {
 
 impl<'de> Deserialize<'de> for Level {
     fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        let word = <&str>::deserialize(reader).unwrap_or("");
-        Ok(match word {
-            "manage" => Self::Manage,
-            "control" => Self::Control,
-            _ => Self::View,
-        })
+        Needed::deserialize(reader).map(|needed| needed.0.unwrap_or(Self::View))
     }
 }
 
@@ -562,6 +557,7 @@ pub struct Thing {
     pub facets: Vec<Facet>,
     pub(crate) at: u8,
     pub(crate) picks: Vec<u8>,
+    pub(crate) fresh: bool,
 }
 
 impl Thing {
@@ -572,7 +568,7 @@ impl Thing {
 
     /// As [`Thing::parse`], sharing what repeats with the things read into the same pool.
     pub(crate) fn parse_in(json: &str, pool: &mut Pool) -> Result<Self, serde_json::Error> {
-        let raw: RawShown = serde_json::from_str(json)?;
+        let raw: Told = serde_json::from_str(json)?;
         raw.build(pool)
     }
 
@@ -611,6 +607,7 @@ impl Thing {
             facets: vec![Facet::Battery { prop: 0 }, Facet::Screen, Facet::Disconnect],
             at: 0,
             picks: vec![u8::MAX; 3],
+            fresh: false,
         }
     }
 
@@ -663,8 +660,11 @@ impl Thing {
     }
 }
 
-#[derive(Deserialize)]
-struct RawShown {
+/// A thing as the portal tells it, before it is built into a [`Thing`]. It owns its text and has no
+/// `Rc`, so it can come from another thread than the face. It holds only what the screen needs:
+/// everything else is dropped while it is read.
+#[derive(Debug, Deserialize)]
+pub struct Told {
     plugin: String,
     #[serde(default = "view")]
     level: Level,
@@ -675,11 +675,12 @@ fn view() -> Level {
     Level::View
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RawThing {
     id: String,
+    #[serde(deserialize_with = "clipped")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "clipped_some")]
     area: Option<String>,
     #[serde(default)]
     is: Vec<String>,
@@ -697,9 +698,29 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize, Default)]
-struct RawSchema {
-    #[serde(default)]
+const TITLE: usize = 120;
+
+fn clip(text: String) -> String {
+    match text.char_indices().nth(TITLE) {
+        Some((end, _)) => text[..end].to_owned(),
+        None => text,
+    }
+}
+
+fn clipped<'de, D: Deserializer<'de>>(reader: D) -> Result<String, D::Error> {
+    String::deserialize(reader).map(clip)
+}
+
+fn clipped_some<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(reader).map(|text| text.map(clip))
+}
+
+/// What a schema says, as far as the face uses it. The schemas of the properties of a property are
+/// read as [`Flat`] and the ones below it are not read at all, so the depth of what is read does not
+/// follow the depth of what comes in.
+#[derive(Debug, Deserialize, Default)]
+struct Schema<Below> {
+    #[serde(default, deserialize_with = "clipped_some")]
     title: Option<String>,
     #[serde(default)]
     means: Option<String>,
@@ -724,19 +745,33 @@ struct RawSchema {
     #[serde(default, rename = "oneOf")]
     named: Option<Vec<RawOption>>,
     #[serde(default)]
-    properties: Option<BTreeMap<String, RawSchema>>,
+    properties: Option<BTreeMap<String, Below>>,
 }
 
-#[derive(Deserialize)]
+type RawSchema = Schema<Flat>;
+type Flat = Schema<Skipped>;
+
+/// A schema that is not used: it is dropped as it is read.
+#[derive(Debug, Default)]
+struct Skipped;
+
+impl<'de> Deserialize<'de> for Skipped {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(reader).map(|_| Skipped)
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct RawOption {
     #[serde(default, rename = "const")]
     value: Option<Scalar>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "clipped_some")]
     title: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RawAction {
+    #[serde(deserialize_with = "clipped")]
     title: String,
     #[serde(default)]
     means: Option<String>,
@@ -749,7 +784,7 @@ struct RawAction {
 }
 
 /// A number that is read when it is one, and left out when it is anything else.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Lenient(Option<f64>);
 
 impl<'de> Deserialize<'de> for Lenient {
@@ -792,7 +827,7 @@ impl<'de> Deserialize<'de> for Lenient {
 }
 
 /// The name of a type, or the first of several that is not `null`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Named(Option<Box<str>>);
 
 impl<'de> Deserialize<'de> for Named {
@@ -860,7 +895,7 @@ impl<'de> Deserialize<'de> for Scalar {
 }
 
 /// The fields of an object that a color or a day of a forecast uses.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Fields {
     hue: Option<f64>,
     saturation: Option<f64>,
@@ -923,6 +958,7 @@ impl<'de> Deserialize<'de> for Fields {
 }
 
 /// A value before the schema says what it is.
+#[derive(Debug)]
 enum Wild {
     Null,
     Bool(bool),
@@ -1038,7 +1074,7 @@ fn keeps(value: &Scalar) -> bool {
     }
 }
 
-fn choices(schema: &RawSchema) -> Option<Vec<Choice>> {
+fn choices<Below>(schema: &Schema<Below>) -> Option<Vec<Choice>> {
     if let Some(options) = &schema.options {
         return Some(
             options
@@ -1091,7 +1127,7 @@ fn shape_of(schema: &RawSchema) -> Shape {
                 fields.and_then(|f| f.get("saturation")),
             ) {
                 (Some(hue), Some(saturation)) => {
-                    let span = |part: &RawSchema, top: f32| match (part.minimum.0, part.maximum.0) {
+                    let span = |part: &Flat, top: f32| match (part.minimum.0, part.maximum.0) {
                         (Some(low), Some(high))
                             if high > low && ((high - low) as f32).is_finite() =>
                         {
@@ -1111,9 +1147,9 @@ fn shape_of(schema: &RawSchema) -> Shape {
     }
 }
 
-impl RawShown {
-    fn build(self, pool: &mut Pool) -> Result<Thing, serde_json::Error> {
-        let RawShown {
+impl Told {
+    pub(crate) fn build(self, pool: &mut Pool) -> Result<Thing, serde_json::Error> {
+        let Told {
             plugin,
             level,
             thing,
@@ -1216,6 +1252,7 @@ impl RawShown {
             facets: Vec::new(),
             at: 0,
             picks: Vec::new(),
+            fresh: false,
         };
         built.facets = facet::of(&built);
         built.picks = vec![u8::MAX; built.facets.len()];
@@ -1267,5 +1304,88 @@ impl Thing {
             };
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read<T: serde::de::DeserializeOwned>(json: &str) -> T {
+        serde_json::from_str(json).expect("it reads")
+    }
+
+    #[test]
+    fn a_level_of_any_other_kind_is_out_of_reach() {
+        for odd in [
+            "true",
+            "-3",
+            "3",
+            "1.5",
+            "null",
+            "[1, [2]]",
+            "{\"a\": 1}",
+            "\"root\"",
+        ] {
+            assert!(read::<Needed>(odd).0.is_none(), "{odd}");
+        }
+        assert_eq!(read::<Needed>("\"manage\"").0, Some(Level::Manage));
+    }
+
+    #[test]
+    fn a_number_that_is_anything_else_is_left_out() {
+        for odd in ["true", "\"x\"", "null", "[1, 2]", "{\"a\": [1]}"] {
+            assert!(read::<Lenient>(odd).0.is_none(), "{odd}");
+        }
+        assert_eq!(read::<Lenient>("-2").0, Some(-2.0));
+        assert_eq!(read::<Lenient>("2.5").0, Some(2.5));
+    }
+
+    #[test]
+    fn a_type_is_a_name_or_the_first_name_that_is_not_null() {
+        assert_eq!(
+            read::<Named>("[\"null\", \"string\"]").0.as_deref(),
+            Some("string")
+        );
+        assert_eq!(read::<Named>("\"integer\"").0.as_deref(), Some("integer"));
+    }
+
+    #[test]
+    fn a_value_of_a_kind_that_is_not_expected_is_other_and_a_number_is_a_number() {
+        for odd in ["null", "[1, 2]", "{\"a\": {}}"] {
+            assert!(matches!(read::<Scalar>(odd), Scalar::Other), "{odd}");
+        }
+        assert!(matches!(read::<Scalar>("-4"), Scalar::Num(n) if n == -4.0));
+        assert_eq!(Scalar::Num(f64::NAN).json(), serde_json::Value::Null);
+        assert_eq!(Scalar::Other.json(), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_thing_reads_the_same_from_a_text_and_byte_by_byte_from_a_stream() {
+        for text in crate::demo::things() {
+            let whole = Thing::parse(&text).expect("a thing");
+            let told: Told = serde_json::from_reader(text.as_bytes()).expect("a thing");
+            let read = told.build(&mut Pool::default()).expect("a thing");
+            assert_eq!(format!("{whole:?}"), format!("{read:?}"));
+        }
+        for (word, level) in [
+            ("view", Level::View),
+            ("control", Level::Control),
+            ("manage", Level::Manage),
+            ("owner", Level::View),
+        ] {
+            let text = format!("\"{word}\"");
+            let read: Level = serde_json::from_reader(text.as_bytes()).expect("a level");
+            assert_eq!(read, level);
+        }
+        assert_eq!(read::<Level>("[1]"), Level::View);
+    }
+
+    #[test]
+    fn fields_of_another_kind_are_empty() {
+        for odd in ["null", "true", "1.5", "-1", "3", "\"x\"", "[1, 2]"] {
+            let fields = read::<Fields>(odd);
+            assert!(fields.hue.is_none() && fields.date.is_none(), "{odd}");
+        }
     }
 }

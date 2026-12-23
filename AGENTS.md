@@ -9,7 +9,9 @@ Nested `AGENTS.md` files hold area rules and the closest one wins. This repo has
 | Path | What | Stack | Skill | Risk |
 | --- | --- | --- | --- | --- |
 | `crates/face` | What the screen shows and what the keys do. No network, no threads, no clock | Rust | | input |
-| `crates/simulator` | The face in a window, a made-up portal, and pictures of every screen | Rust | | |
+| `crates/home` | The client of Open Home: finds the portal, pairs, signs in, reads things, acts. Ports for TLS, kept data, random bytes and time. Builds for the device | Rust | | auth, secrets |
+| `crates/host` | The ports of a computer: rustls, a file with mode 600, the system clock. The tests of the client with a stub portal over TLS | Rust | | secrets |
+| `crates/simulator` | The face in a window, with a made-up portal or with the client and a real one, and pictures of every screen | Rust | | |
 | `docs` | The mockup, the pictures of the screens, decisions | HTML, PNG | | |
 | `crates/board` | What the firmware needs that has no hardware in it: pins, keys, backlight, battery, Wi-Fi retry, the probe frame | Rust | | |
 | `firmware` | The program for the device: panel, keys, Wi-Fi, TLS. Stays outside the workspace and builds in Docker | Rust | | secrets |
@@ -20,6 +22,9 @@ Nested `AGENTS.md` files hold area rules and the closest one wins. This repo has
 ```bash
 cargo run -p open-cardputer-simulator
 cargo run -p open-cardputer-simulator -- shots
+cargo run -p open-cardputer-simulator -- --home 192.168.1.20
+OPEN_HOME=path/to/open-home-server cargo test -p open-cardputer-host --test real_portal -- --ignored
+cargo test --release -p open-cardputer-host --test memory -- --nocapture
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -39,6 +44,10 @@ python3 -I scripts/test_flash.py
 **Know no plugin.** No name, type or branch for a kind of thing or a plugin. The screen follows the meanings and the schemas that the SDK defines.
 
 **Keep the face pure.** `crates/face` has no network, no threads and no clock. Time comes in as a parameter, and what the face wants done leaves as a wish for the runtime.
+
+**Keep the client portable.** `crates/home` takes everything from the platform through the traits of `ports.rs`, and depends on nothing that does not build for `xtensa-esp32s3-espidf`: no `ring`, no `aws-lc`, no `tokio`. Only `crates/host` may use `rustls`.
+
+**Check the connection before a secret.** A token, a ticket or a request for a session goes only on a connection whose leaf is in the last list that the paired home signed, or that the platform trusts for the name. Nothing secret goes into a log, an error or `Debug`. [docs/devices.md of Open Home](https://github.com/ossa-org/open-home/blob/main/docs/devices.md) is the protocol.
 
 **Stay small.** The face fits 100 things of Hue in less than 70 KB, besides the 64,800 bytes of the screen. A test measures it, and the number is in [ARCHITECTURE.md](ARCHITECTURE.md). Read things with `Face::read`, so that what repeats is shared.
 

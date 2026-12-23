@@ -13,7 +13,7 @@ use crate::draw::{Card, Pen};
 use crate::facet::Facet;
 use crate::icons::Icon;
 use crate::look::{self, Ctx, HUES, Look, TONE_SATURATION};
-use crate::model::{Input, Palette, Pool, Range, Shape, Thing, Unit, Value};
+use crate::model::{Input, Palette, Pool, Range, Shape, Thing, Told, Unit, Value};
 use crate::text::Type;
 use crate::words::{Language, Words, plain};
 
@@ -75,7 +75,13 @@ pub enum News {
     Waiting,
     Code(String),
     Paired,
+    Unpaired,
+    Stranger,
     Things(Vec<Thing>),
+    ListBegin,
+    ListItem(Thing),
+    ListEnd,
+    ListAbort,
     Thing(Thing),
     Gone {
         plugin: String,
@@ -202,6 +208,10 @@ enum Screen {
         selected: usize,
     },
     NoHome,
+    Address {
+        text: String,
+    },
+    Stranger,
     Waiting,
     Code(String),
     Paired,
@@ -234,6 +244,9 @@ enum Notice {
     Done,
     Refused,
 }
+
+/// Which thing the person was on, and whether it was the card of the device, when a list began.
+type Anchor = (Option<(Rc<str>, Box<str>)>, bool);
 
 #[derive(Debug)]
 struct Hold {
@@ -268,6 +281,7 @@ struct State {
     palette: bool,
     notice: Option<(Notice, u64)>,
     holds: Vec<Hold>,
+    anchor: Option<Anchor>,
     dirty: bool,
 }
 
@@ -376,6 +390,7 @@ impl Face {
             palette: false,
             notice: None,
             holds: Vec::new(),
+            anchor: None,
             dirty: true,
         };
         Self {
@@ -390,10 +405,51 @@ impl Face {
         Thing::parse_in(json, &mut self.state.pool)
     }
 
+    /// Builds a thing that was read on another thread, sharing what repeats with the others. It fails
+    /// for a thing whose id or plugin is too long to be asked for.
+    pub fn build(&mut self, told: Told) -> Result<Thing, serde_json::Error> {
+        told.build(&mut self.state.pool)
+    }
+
+    /// The texts of the thing on the card that a plugin wrote and that have no translation yet, each
+    /// with the id of its plugin. A runtime asks the portal for them.
+    pub fn unheard(&self) -> Vec<(String, String)> {
+        let s = &self.state;
+        let Some(thing) = s.things.get(s.at) else {
+            return Vec::new();
+        };
+        let mut texts: Vec<&str> = vec![&thing.title];
+        texts.extend(thing.area.as_deref());
+        for prop in &thing.props {
+            texts.extend(prop.title.as_deref());
+            if let Shape::Choice(options) = &prop.shape {
+                texts.extend(options.iter().filter_map(|c| c.title.as_deref()));
+            }
+        }
+        for action in &thing.actions {
+            texts.push(&action.title);
+            if let Input::Choice { title, options, .. } = &action.input {
+                texts.extend(title.as_deref());
+                texts.extend(options.iter().filter_map(|c| c.title.as_deref()));
+            }
+        }
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        for text in texts {
+            let pair = (thing.plugin.to_string(), text.to_owned());
+            if !text.is_empty() && !s.words.knows(text) && !wanted.contains(&pair) {
+                wanted.push(pair);
+            }
+        }
+        wanted
+    }
+
     /// A key was pressed, or repeated while it is held.
     pub fn press(&mut self, key: Key, now: u64) -> Vec<Wish> {
         let mut wishes = Vec::new();
         self.state.press(key, now, &mut wishes);
+        if self.state.anchor.is_some() {
+            self.state.anchor = Some((self.state.key_of(), self.state.on_device()));
+        }
         wishes
     }
 
@@ -456,6 +512,14 @@ impl Face {
         usize::from(self.state.card(self.state.at).at)
     }
 
+    /// The pairing code on the screen, as the person types it at the portal.
+    pub fn code(&self) -> Option<&str> {
+        match &self.state.screen {
+            Screen::Code(code) => Some(code),
+            _ => None,
+        }
+    }
+
     /// The name of the screen, for tests and logs.
     pub fn screen(&self) -> &'static str {
         let s = &self.state;
@@ -468,6 +532,8 @@ impl Face {
             Screen::Joining(_) => "joining",
             Screen::Homes { .. } => "homes",
             Screen::NoHome => "no-home",
+            Screen::Address { .. } => "address",
+            Screen::Stranger => "stranger",
             Screen::Waiting => "waiting",
             Screen::Code(_) => "code",
             Screen::Paired => "paired",
@@ -547,13 +613,17 @@ impl State {
             .map(|t| (t.plugin.clone(), t.id.clone()))
     }
 
-    fn reposition(&mut self, key: Option<(Rc<str>, Box<str>)>, was_device: bool) {
-        self.at = if was_device {
+    fn place(&self, key: Option<(Rc<str>, Box<str>)>, was_device: bool) -> usize {
+        if was_device {
             self.things.len()
         } else {
             key.and_then(|(plugin, id)| self.things.iter().position(|t| t.same(&plugin, &id)))
                 .unwrap_or(self.at.min(self.things.len()))
-        };
+        }
+    }
+
+    fn reposition(&mut self, key: Option<(Rc<str>, Box<str>)>, was_device: bool) {
+        self.at = self.place(key, was_device);
         self.glide = None;
         self.fill = None;
         self.dirty = true;
@@ -565,8 +635,13 @@ impl State {
         self.things.sort_by_cached_key(|t| rank(t, words));
     }
 
-    fn upsert(&mut self, mut new: Thing, now: u64) {
+    fn upsert(&mut self, new: Thing, now: u64) {
         let (key, device) = (self.key_of(), self.on_device());
+        self.insert(new, now);
+        self.reposition(key, device);
+    }
+
+    fn insert(&mut self, mut new: Thing, now: u64) {
         if let Some(found) = self
             .things
             .iter()
@@ -581,7 +656,6 @@ impl State {
             .things
             .partition_point(|t| rank(t, &self.words) < wanted);
         self.things.insert(at, new);
-        self.reposition(key, device);
     }
 
     fn hear(&mut self, news: News, now: u64, wishes: &mut Vec<Wish>) {
@@ -634,7 +708,7 @@ impl State {
                 for home in &mut list {
                     home.name = crate::model::short(&home.name).into();
                 }
-                if self.in_setup() {
+                if self.in_setup() && !matches!(self.screen, Screen::Address { .. }) {
                     if list.len() == 1 {
                         wishes.push(Wish::Pair {
                             home: list.remove(0).id,
@@ -660,6 +734,23 @@ impl State {
             News::Paired => {
                 self.dirty = true;
                 self.screen = Screen::Paired;
+            }
+            News::Unpaired => {
+                self.dirty = true;
+                self.things.clear();
+                self.holds.clear();
+                self.at = 0;
+                self.lost = false;
+                self.confirm = false;
+                self.screen = Screen::Connecting;
+            }
+            News::Stranger => {
+                self.dirty = true;
+                self.things.clear();
+                self.holds.clear();
+                self.at = 0;
+                self.lost = false;
+                self.screen = Screen::Stranger;
             }
             News::Things(mut list) => {
                 list.iter_mut().for_each(|thing| self.pool.share(thing));
@@ -687,6 +778,40 @@ impl State {
                 self.screen = Screen::Home;
                 self.lost = false;
                 self.reposition(key, device);
+            }
+            News::ListBegin => {
+                self.things.iter_mut().for_each(|thing| thing.fresh = false);
+                self.anchor = Some((self.key_of(), self.on_device()));
+            }
+            News::ListItem(mut thing) => {
+                self.pool.share(&mut thing);
+                thing.fresh = true;
+                self.insert(thing, now);
+                if let Some((key, device)) = self.anchor.clone() {
+                    self.at = self.place(key, device);
+                }
+                self.dirty = true;
+                self.refresh_search();
+            }
+            News::ListEnd => {
+                let (key, device) = self
+                    .anchor
+                    .take()
+                    .unwrap_or_else(|| (self.key_of(), self.on_device()));
+                self.things.retain(|thing| thing.fresh);
+                self.things.shrink_to_fit();
+                let things = &self.things;
+                self.holds
+                    .retain(|h| things.iter().any(|t| t.same(&h.plugin, &h.thing)));
+                self.pool.prune();
+                self.arrange();
+                self.screen = Screen::Home;
+                self.lost = false;
+                self.reposition(key, device);
+            }
+            News::ListAbort => {
+                self.anchor = None;
+                self.pool.prune();
             }
             News::Thing(mut thing) => {
                 self.pool.share(&mut thing);
@@ -909,7 +1034,46 @@ impl State {
                 }
                 _ => {}
             },
-            Screen::Waiting | Screen::Code(_) | Screen::NoHome | Screen::NoWifi => {
+            Screen::NoHome => match key {
+                Key::Esc => {
+                    self.screen = Screen::Scanning;
+                    wishes.push(Wish::Scan);
+                }
+                Key::Ok => {
+                    self.screen = Screen::Address {
+                        text: String::new(),
+                    }
+                }
+                Key::Char(c) if !c.is_control() => {
+                    self.screen = Screen::Address {
+                        text: c.to_string(),
+                    }
+                }
+                _ => {}
+            },
+            Screen::Address { text } => match key {
+                Key::Char(c) if !c.is_control() && !c.is_whitespace() && text.len() < 80 => {
+                    text.push(c)
+                }
+                Key::Del => {
+                    text.pop();
+                }
+                Key::Esc => self.screen = Screen::NoHome,
+                Key::Ok if !text.is_empty() => {
+                    wishes.push(Wish::Pair {
+                        home: std::mem::take(text),
+                    });
+                    self.screen = Screen::Waiting;
+                }
+                _ => {}
+            },
+            Screen::Stranger => {
+                if key == Key::Esc {
+                    wishes.push(Wish::Forget);
+                    self.screen = Screen::Connecting;
+                }
+            }
+            Screen::Waiting | Screen::Code(_) | Screen::NoWifi => {
                 if key == Key::Esc {
                     self.screen = Screen::Scanning;
                     wishes.push(Wish::Scan);
@@ -1420,6 +1584,15 @@ impl State {
                 Icon::Off,
                 words.t("No home found"),
                 words.t("Looking again"),
+                Colour::ORANGE,
+            ),
+            Screen::Address { text } => {
+                pen.typing(words.t("Address of Open Home"), Colour::SOFT, text)
+            }
+            Screen::Stranger => pen.say(
+                Icon::Off,
+                words.t("Not your home"),
+                words.t("Esc to forget it"),
                 Colour::ORANGE,
             ),
             Screen::Waiting => pen.say(

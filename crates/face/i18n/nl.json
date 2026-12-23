@@ -55,5 +55,8 @@
   "Thu": "Do",
   "Fri": "Vr",
   "Sat": "Za",
-  "Sun": "Zo"
+  "Sun": "Zo",
+  "Not your home": "Niet jouw huis",
+  "Esc to forget it": "Esc om te vergeten",
+  "Address of Open Home": "Adres van Open Home"
 }

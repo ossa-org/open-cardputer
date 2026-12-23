@@ -19,5 +19,5 @@ pub mod demo;
 pub use canvas::{Canvas, HEIGHT, WIDTH};
 pub use colour::Colour;
 pub use face::{Act, Do, Face, Footprint, Home, Key, Network, News, Settings, Wish};
-pub use model::{Level, Thing};
+pub use model::{Level, Thing, Told};
 pub use words::Language;

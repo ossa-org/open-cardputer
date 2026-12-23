@@ -431,6 +431,19 @@ pub fn screens() -> Vec<(&'static str, Face)> {
         });
         f.hear(News::Homes(Vec::new()), *n);
     });
+    add("stranger", &|f, n| {
+        f.hear(News::Stranger, *n);
+    });
+    add("address", &|f, n| {
+        *f = Face::new(Settings {
+            language: Language::Pl,
+            ..Settings::default()
+        });
+        f.hear(News::Homes(Vec::new()), *n);
+        for c in "192.168.1.20".chars() {
+            f.press(Key::Char(c), *n);
+        }
+    });
     add("no-wifi", &|f, n| {
         *f = Face::new(Settings {
             language: Language::En,
