@@ -10,6 +10,9 @@ set -euo pipefail
 
 IMAGE="espressif/idf-rust@sha256:9eeecc8e2fa3ebf4cd78d1bf7de69c24af77d7e9ec0da3034c07471df0547178"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Every checkout is mounted at /work and Cargo goes by the dates of files, so two checkouts that share
+# one build folder would get parts of each other.
+TARGET="open-cardputer-target-$(printf '%s' "$ROOT" | cksum | cut -d ' ' -f 1)"
 
 mode=release
 for argument in "$@"; do
@@ -35,7 +38,7 @@ exec docker run --rm --user root \
   -v "$ROOT:/work:ro" \
   "${git_mount[@]}" \
   -v "$ROOT/dist:/work/dist" \
-  -v open-cardputer-target:/work/firmware/target \
+  -v "$TARGET:/work/firmware/target" \
   -v open-cardputer-idf:/work/firmware/.embuild \
   -v open-cardputer-registry:/home/esp/.cargo/registry \
   -w /work/firmware \
