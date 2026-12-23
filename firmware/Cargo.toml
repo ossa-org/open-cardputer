@@ -20,7 +20,7 @@ probe = []
 [dependencies]
 esp-idf-svc = "0.54"
 log = "0.4"
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 serde_json = { version = "1", optional = true }
 open-cardputer-face = { path = "../crates/face" }
 open-cardputer-board = { path = "../crates/board" }
