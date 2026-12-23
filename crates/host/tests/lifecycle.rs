@@ -216,6 +216,23 @@ fn the_search_finds_a_home_although_the_handshake_of_a_small_chip_takes_seconds(
 }
 
 #[test]
+fn a_portal_on_another_port_is_found_on_that_port_when_its_address_changes() {
+    let portal = start();
+    let store = Arc::new(MemoryStore::new());
+    prefill(&store, &portal.home_key(), "192.168.7.9:9443", &portal);
+    let dial = Arc::new(Remap::new(false));
+    dial.put("192.168.7.20", portal.address);
+    let mut rig = Rig::with(Arc::clone(&store), Arc::clone(&dial), SPEED, roomy());
+    rig.online_as(Ipv4Addr::new(192, 168, 7, 50));
+    rig.until("home", 30, |rig| rig.screen() == "home");
+    assert_eq!(
+        store.read(Slot::Address).expect("read").as_deref(),
+        Some(&b"192.168.7.20:9443"[..])
+    );
+    assert!(dial.asked().iter().all(|(_, port)| *port == 9443));
+}
+
+#[test]
 fn a_public_own_address_asks_nobody() {
     let dial = Arc::new(Remap::new(false));
     let mut rig = Rig::with(

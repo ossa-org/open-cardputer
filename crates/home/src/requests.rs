@@ -305,7 +305,7 @@ impl Requests {
         let epoch = self.env.epoch();
         let env = self.env.clone();
         let cancelled = move || env.epoch() != epoch || env.stop.load(Ordering::Relaxed);
-        let found = find::search(&self.env, own, &cancelled);
+        let found = find::search(&self.env, own, self.env.config.port, &cancelled);
         if cancelled() || !matches!(self.mode, Mode::Finding) {
             return;
         }
@@ -582,7 +582,7 @@ impl Requests {
         let epoch = self.env.epoch();
         let env = self.env.clone();
         let cancelled = move || env.epoch() != epoch || env.stop.load(Ordering::Relaxed);
-        let found = find::search(&self.env, own, &cancelled);
+        let found = find::search(&self.env, own, target.port, &cancelled);
         if let Some(moved) = found.into_iter().find(|one| one.home == home)
             && moved.target != target
         {

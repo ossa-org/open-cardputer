@@ -1,6 +1,6 @@
 //! Finding the portal without mDNS, since a portal in a container cannot announce itself: every
-//! address of the own /24 network is asked on the port of the portal, a few at a time, with a
-//! hello. A host answers only when it is a portal: it has a home key and signed the nonce, and the
+//! address of the own /24 network is asked on one port, a few at a time, with a hello. The port is
+//! the usual one, or for a home that is already paired the one it was paired on. A host answers only when it is a portal: it has a home key and signed the nonce, and the
 //! leaf of the connection is in the list that it signed. Only private addresses are asked.
 
 use std::net::Ipv4Addr;
@@ -31,10 +31,10 @@ pub(crate) fn asked(address: Ipv4Addr) -> bool {
     address.is_private() || address.is_link_local()
 }
 
-fn probe(env: &Env, host: Ipv4Addr) -> Option<Found> {
+fn probe(env: &Env, host: Ipv4Addr, port: u16) -> Option<Found> {
     let target = Target {
         host: host.to_string(),
-        port: env.config.port,
+        port,
     };
     let mut link = env.open_within(&target, CONNECT, ANSWER).ok()?;
     let hello = link.hello(env, None).ok()?;
@@ -44,11 +44,12 @@ fn probe(env: &Env, host: Ipv4Addr) -> Option<Found> {
     })
 }
 
-/// Asks the network of `own`, and stops early when `cancelled` says so. When there is no memory for a
-/// thread of its own, the calling thread asks.
+/// Asks the network of `own` on `port`, and stops early when `cancelled` says so. When there is no
+/// memory for a thread of its own, the calling thread asks.
 pub(crate) fn search(
     env: &Env,
     own: Ipv4Addr,
+    port: u16,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Vec<Found> {
     if !asked(own) {
@@ -67,7 +68,7 @@ pub(crate) fn search(
             if host == own {
                 continue;
             }
-            if let Some(one) = probe(env, host)
+            if let Some(one) = probe(env, host, port)
                 && let Ok(mut list) = found.lock()
             {
                 list.push(one);
