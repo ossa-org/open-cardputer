@@ -229,6 +229,10 @@ impl Requests {
                     && let Some(target) = Target::parse(&home, self.env.config.port)
                 {
                     self.link = None;
+                    if self.kept.is_none() {
+                        self.key = None;
+                        let _ = self.env.ports.store.erase(Slot::Key);
+                    }
                     self.mode = Mode::Pairing(Box::new(Pairing {
                         target,
                         link: None,

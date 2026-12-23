@@ -542,3 +542,24 @@ fn a_portal_that_is_slow_with_words_while_things_change_never_stops_the_face() {
     done.store(true, Ordering::SeqCst);
     assert_eq!(rig.screen(), "home");
 }
+
+#[test]
+fn a_forget_after_many_owed_commands_is_never_lost() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    portal.state().slow_acts = 300;
+    for _ in 0..20 {
+        rig.pass(vec![switch()]);
+    }
+    let own = Ipv4Addr::new(127, 0, 0, 1);
+    for _ in 0..30 {
+        rig.home.online(own);
+        rig.home.offline();
+    }
+    rig.pass(vec![Wish::Forget]);
+    rig.home.online(own);
+    rig.until("forgotten", 30, |rig| {
+        rig.store.read(Slot::Home).expect("read").is_none()
+    });
+    assert!(rig.store.read(Slot::Key).expect("read").is_none());
+}

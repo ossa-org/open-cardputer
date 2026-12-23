@@ -66,3 +66,27 @@ fn a_store_that_is_full_for_a_while_does_not_lose_the_pairing() {
     assert!(store.read(Slot::Key).expect("read").is_some());
     assert!(store.read(Slot::Address).expect("read").is_some());
 }
+
+#[test]
+fn a_pairing_that_was_kept_by_half_does_not_block_the_next_one() {
+    let portal = Portal::start();
+    portal.state().events = vec![events(&demo::things())];
+    let store = Arc::new(MemoryStore::new());
+    store.write(Slot::Key, &[9u8; 32]).expect("a key");
+    let mut rig = Rig::new_with(Arc::clone(&store));
+    rig.online();
+    rig.until("no home found", 10, |rig| rig.screen() == "no-home");
+    rig.press(Key::Ok);
+    rig.type_text(&portal.url());
+    rig.press(Key::Ok);
+    portal.open_window();
+    rig.until("the code", 10, |rig| rig.screen() == "code");
+    let code = portal.waiting_code().expect("waiting");
+    assert!(portal.approve(&code));
+    rig.until("the home", 10, |rig| rig.screen() == "home");
+    assert_ne!(
+        store.read(Slot::Key).expect("read"),
+        Some(vec![9u8; 32]),
+        "the key of an earlier try is not used again"
+    );
+}

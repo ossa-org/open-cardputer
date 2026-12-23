@@ -715,8 +715,11 @@ fn clipped_some<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<String>, 
     Option::<String>::deserialize(reader).map(|text| text.map(clip))
 }
 
+/// What a schema says, as far as the face uses it. The schemas of the properties of a property are
+/// read as [`Flat`] and the ones below it are not read at all, so the depth of what is read does not
+/// follow the depth of what comes in.
 #[derive(Debug, Deserialize, Default)]
-struct RawSchema {
+struct Schema<Below> {
     #[serde(default, deserialize_with = "clipped_some")]
     title: Option<String>,
     #[serde(default)]
@@ -742,7 +745,20 @@ struct RawSchema {
     #[serde(default, rename = "oneOf")]
     named: Option<Vec<RawOption>>,
     #[serde(default)]
-    properties: Option<BTreeMap<String, RawSchema>>,
+    properties: Option<BTreeMap<String, Below>>,
+}
+
+type RawSchema = Schema<Flat>;
+type Flat = Schema<Skipped>;
+
+/// A schema that is not used: it is dropped as it is read.
+#[derive(Debug, Default)]
+struct Skipped;
+
+impl<'de> Deserialize<'de> for Skipped {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(reader).map(|_| Skipped)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1058,7 +1074,7 @@ fn keeps(value: &Scalar) -> bool {
     }
 }
 
-fn choices(schema: &RawSchema) -> Option<Vec<Choice>> {
+fn choices<Below>(schema: &Schema<Below>) -> Option<Vec<Choice>> {
     if let Some(options) = &schema.options {
         return Some(
             options
@@ -1111,7 +1127,7 @@ fn shape_of(schema: &RawSchema) -> Shape {
                 fields.and_then(|f| f.get("saturation")),
             ) {
                 (Some(hue), Some(saturation)) => {
-                    let span = |part: &RawSchema, top: f32| match (part.minimum.0, part.maximum.0) {
+                    let span = |part: &Flat, top: f32| match (part.minimum.0, part.maximum.0) {
                         (Some(low), Some(high))
                             if high > low && ((high - low) as f32).is_finite() =>
                         {

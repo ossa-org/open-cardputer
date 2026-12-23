@@ -41,7 +41,7 @@ impl Default for Config {
             parallel: 2,
             search_stack: 12 * 1024,
             requests_stack: 16 * 1024,
-            stream_stack: 12 * 1024,
+            stream_stack: 16 * 1024,
         }
     }
 }
@@ -165,7 +165,7 @@ impl Workers {
 
 const BACKLOG: usize = 1;
 const COMMANDS: usize = 16;
-const OWED: usize = 8;
+const REFUSED: usize = 64;
 
 impl Home {
     /// Makes the two sides. Nothing goes on the network until [`Home::online`].
@@ -226,25 +226,36 @@ impl Home {
     }
 
     /// Hands a command to the thread of requests without ever waiting for it. What changes the state
-    /// (`must`) is kept and handed over later when the queue is full, and in order; an act or a
-    /// request for words is not kept, and the answer is `false`.
+    /// (`must`) is kept when the queue is full and handed over later, so it is never lost: the list of
+    /// what is owed holds the last of Online and Offline and one each of Pair, Cancel and Forget, in
+    /// the order of their last asking, which means the same as all of them. An act or a request for
+    /// words is not kept, and the answer is `false`.
     fn give(&mut self, command: Command, must: bool) -> bool {
         self.flush();
-        if !self.owed.is_empty() {
-            if must && self.owed.len() < OWED {
-                self.owed.push(command);
-                return true;
+        if self.owed.is_empty() {
+            match self.commands.try_send(Inbox::Face(command)) {
+                Ok(()) => return true,
+                Err(TrySendError::Full(Inbox::Face(command))) if must => self.owe(command),
+                Err(_) => return false,
             }
+        } else if must {
+            self.owe(command);
+        } else {
             return false;
         }
-        match self.commands.try_send(Inbox::Face(command)) {
-            Ok(()) => true,
-            Err(TrySendError::Full(Inbox::Face(command))) if must => {
-                self.owed.push(command);
-                true
-            }
-            Err(_) => false,
-        }
+        true
+    }
+
+    fn owe(&mut self, command: Command) {
+        let kind = |command: &Command| match command {
+            Command::Online(_) | Command::Offline => 0,
+            Command::Pair(_) => 1,
+            Command::Cancel => 2,
+            _ => 3,
+        };
+        let new = kind(&command);
+        self.owed.retain(|owed| kind(owed) != new);
+        self.owed.push(command);
     }
 
     fn flush(&mut self) {
@@ -274,8 +285,11 @@ impl Home {
                     Do::Call { action, .. } => action.clone(),
                 };
                 let (plugin, thing) = (act.plugin.clone(), act.thing.clone());
-                if !self.give(Command::Act(act), false) && self.refused.len() < OWED {
-                    self.refused.push((plugin, thing, what));
+                if !self.give(Command::Act(act), false) {
+                    let refusal = (plugin, thing, what);
+                    if !self.refused.contains(&refusal) && self.refused.len() < REFUSED {
+                        self.refused.push(refusal);
+                    }
                 }
             }
             Wish::Forget => {
