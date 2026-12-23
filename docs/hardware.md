@@ -69,10 +69,14 @@ On a Cardputer with a StampS3A, with the test build over USB:
 | What | Seen |
 | --- | --- |
 | Which device it is | nothing answers on the bus, and the keyboard on the pins starts |
-| Wi-Fi | the list of networks comes |
+| Keys and colors | the owner typed a password, moved through the home and found both right |
+| Wi-Fi | the list of networks comes, it joins, and joins again by itself after a restart |
+| TLS 1.3 to a portal | works, three times in a row, with the SHA-256 of the leaf that the portal has. The certificate of the portal is marked as not trusted, as it should be. The screen thread of the test build waits 0.7 s for it |
+| Heap with one TLS connection | 105 KB free, 49 KB in one block. It comes back after the connection |
+| Client of the real home | it searches the network, finds nothing on the usual port and says `No home found`. 145 KB are free meanwhile, 107 KB at the lowest. It has not paired on a device |
 | Battery pin | 2085 mV with the cable in, which is 4.17 V at the cell |
 | Heap with the radio on and no connection | 136 KB free, 78 KB in one block. It was 80 KB and 38 KB before the code of Wi-Fi, FreeRTOS and the heap moved from RAM to flash and the data cache went to 16 KB |
-| Longest round of the loop | 61 ms while a screen is drawn, 58 ms before that move |
+| Longest round of the loop | 61 ms while a screen of the setup is drawn, up to 171 ms in the home. A very short press in that time can be missed |
 
 ## What is likely wrong first
 

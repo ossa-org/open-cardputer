@@ -45,8 +45,8 @@ use open_cardputer_home::{Config, Home, Workers};
 
 use crate::backend::Backend;
 
-const UI_STACK: usize = 32 * 1024;
-const NET_STACK: usize = 16 * 1024;
+const UI_STACK: usize = 24 * 1024;
+const NET_STACK: usize = 8 * 1024;
 const UI_PRIORITY: u8 = 5;
 const RADIO_PRIORITY: u8 = 5;
 const NETWORK_PRIORITY: u8 = 4;

@@ -70,8 +70,8 @@ scripts/probe.py --port PORT tls home.local:8443
 
 | Thread | Stack | Core | Does |
 | --- | --- | --- | --- |
-| `ui` | 32 KB | 1 | the face, the canvas, the panel, the keys, the backlight, the battery |
-| `net` | 16 KB | 0 | Wi-Fi scan, join and rejoin |
+| `ui` | 24 KB | 1 | the face, the canvas, the panel, the keys, the backlight, the battery |
+| `net` | 8 KB | 0 | Wi-Fi scan, join and rejoin |
 | `home-requests` | 16 KB | 0 | the client: finds, pairs, signs in, acts, forgets, and is the only one that writes the kept data |
 | `home-stream` | 16 KB | 0 | the client: reads the things and the events |
 | `home-search` | 12 KB | 0 | up to two threads at a time that look for a portal, each one only while it looks |
