@@ -1,7 +1,7 @@
 //! What the device keeps in flash: the Wi-Fi network and its password, the brightness and, later,
 //! the keys of the home. It is NVS, one namespace, behind a lock so that every thread can use it.
 //!
-//! NVS is not encrypted unless the optional step of `docs/secure.md` was taken, which burns fuses
+//! NVS is not encrypted unless the optional step in the section "Encrypted storage" of `firmware/README.md` was taken, which burns fuses
 //! and cannot be undone. A normal build never does it.
 
 use std::sync::{Arc, Mutex};

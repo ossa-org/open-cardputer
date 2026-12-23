@@ -5,6 +5,7 @@
     scripts/probe.py --port PORT key down
     scripts/probe.py --port PORT type "hello"
     scripts/probe.py --port PORT shot screen.png
+    scripts/probe.py --port PORT mem
     scripts/probe.py --port PORT tls home.local:8443
     scripts/probe.py selftest
 
@@ -167,7 +168,7 @@ def selftest():
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--port")
-    parser.add_argument("command", choices=["ping", "key", "type", "shot", "tls", "selftest"])
+    parser.add_argument("command", choices=["ping", "key", "type", "shot", "mem", "tls", "selftest"])
     parser.add_argument("argument", nargs="?")
     args = parser.parse_args(argv)
     if args.command == "selftest":
@@ -185,8 +186,8 @@ def main(argv):
             with open(args.argument, "wb") as out:
                 out.write(png(width, height, pixels))
             print(f"saved {args.argument} {width}x{height}")
-        elif args.command == "ping":
-            print(ask(line, "ping"))
+        elif args.command in ("ping", "mem"):
+            print(ask(line, args.command))
         else:
             print(ask(line, f"{args.command} {args.argument}", 15))
     finally:

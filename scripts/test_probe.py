@@ -76,6 +76,25 @@ class Device(unittest.TestCase):
             os.close(slave)
         self.assertEqual((width, height, len(pixels)), (240, 135, 240 * 135))
 
+    def test_mem_is_asked_and_answered_on_a_line(self):
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        answer = b"ok mem free=1 largest=2 lowest=3 ui=4 net=5 main=6 wifi=up\n"
+
+        def reply():
+            self.assertEqual(os.read(master, 100), b"mem\n")
+            os.write(master, answer)
+
+        thread = threading.Thread(target=reply)
+        thread.start()
+        line = probe.Line(slave)
+        try:
+            self.assertEqual(probe.ask(line, "mem"), answer.decode().strip())
+        finally:
+            thread.join()
+            os.close(master)
+            os.close(slave)
+
     def test_no_port_is_opened_without_a_name(self):
         with self.assertRaises(SystemExit):
             probe.main(["ping"])

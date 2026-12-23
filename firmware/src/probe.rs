@@ -88,11 +88,22 @@ impl Probe {
         self.send(&out);
     }
 
-    /// Opens a TLS connection and tells the hash of the leaf certificate and the trust.
+    /// Tells the memory, and whether Wi-Fi is up.
+    pub fn mem(&mut self) {
+        let text = probe::memory(&crate::memory().line(), crate::wifi_up());
+        self.send(text.as_bytes());
+    }
+
+    /// Opens a TLS connection and tells the hash of the leaf certificate, the trust and the memory
+    /// while the connection is open.
     pub fn tls(&mut self, host: &str, port: u16) {
         match raw::Tls::connect(host, port, TLS_TIMEOUT_MS) {
             Ok((_connection, peer)) => {
-                let text = probe::certificate(&peer.leaf_sha256, peer.trusted);
+                let text = probe::certificate(
+                    &peer.leaf_sha256,
+                    peer.trusted,
+                    &crate::memory().line(),
+                );
                 self.send(text.as_bytes());
             }
             Err(error) => self.send(format!("err tls {error}\n").as_bytes()),

@@ -21,6 +21,7 @@ pub const LOCKED_PIXEL: u16 = 0x2104;
 pub enum Command {
     Ping,
     Shot,
+    Mem,
     Key(Key),
     Type(String),
     Tls { host: String, port: u16 },
@@ -33,6 +34,7 @@ pub fn parse(line: &str) -> Result<Command, &'static str> {
     match (word, rest) {
         ("ping", "") => Ok(Command::Ping),
         ("shot", "") => Ok(Command::Shot),
+        ("mem", "") => Ok(Command::Mem),
         ("key", name) => key(name).map(Command::Key).ok_or("key"),
         ("type", text) if !text.is_empty() => {
             if text.chars().count() > MAX_TEXT || text.chars().any(char::is_control) {
@@ -60,14 +62,17 @@ fn address(target: &str) -> Result<(String, u16), &'static str> {
     }
 }
 
-/// The answer to `tls`: the SHA-256 of the leaf certificate of that connection in hex, and whether
-/// the chain was trusted. Both are public.
-pub fn certificate(hash: &[u8; 32], trusted: bool) -> String {
+/// The answer to `mem`: the line of memory, and whether Wi-Fi is up. Public numbers only.
+pub fn memory(line: &str, wifi: bool) -> String {
+    format!("ok {line} wifi={}\n", if wifi { "up" } else { "down" })
+}
+
+/// The answer to `tls`: the SHA-256 of the leaf certificate of that connection in hex, whether the
+/// chain was trusted, and the memory while the connection was open. All of it is public.
+pub fn certificate(hash: &[u8; 32], trusted: bool, line: &str) -> String {
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "ok tls {hex} {}\n",
-        if trusted { "trusted" } else { "untrusted" }
-    )
+    let trust = if trusted { "trusted" } else { "untrusted" };
+    format!("ok tls {hex} {trust} {line}\n")
 }
 
 fn key(name: &str) -> Option<Key> {
@@ -179,12 +184,21 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_to_tls_is_the_hash_and_the_trust() {
+    fn the_answer_to_tls_is_the_hash_the_trust_and_the_memory() {
+        let line = "mem free=1 largest=2 lowest=3";
         assert_eq!(
-            certificate(&[0xAB; 32], false),
-            format!("ok tls {} untrusted\n", "ab".repeat(32))
+            certificate(&[0xAB; 32], false, line),
+            format!("ok tls {} untrusted {line}\n", "ab".repeat(32))
         );
-        assert!(certificate(&[0; 32], true).ends_with(" trusted\n"));
+        assert!(certificate(&[0; 32], true, line).contains(" trusted mem "));
+    }
+
+    #[test]
+    fn mem_is_asked_alone_and_answers_with_wifi() {
+        assert_eq!(parse("mem"), Ok(Command::Mem));
+        assert!(parse("mem 1").is_err());
+        assert_eq!(memory("mem free=1", true), "ok mem free=1 wifi=up\n");
+        assert_eq!(memory("mem free=1", false), "ok mem free=1 wifi=down\n");
     }
 
     fn frame(pixels: &[u16]) -> Vec<u8> {

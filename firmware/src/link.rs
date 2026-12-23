@@ -152,6 +152,7 @@ impl Radio {
                         let _ = self.store.set_text("pass", &password);
                     }
                     self.rejoin.joined();
+                    crate::WIFI_UP.store(true, std::sync::atomic::Ordering::Relaxed);
                     let _ = self.tell.send(Heard::Joined(ssid.clone()));
                     self.state = State::Up;
                 } else if now.saturating_sub(*since) > JOIN_TIMEOUT_MS {
@@ -164,6 +165,7 @@ impl Radio {
                 if !self.wifi.is_up().unwrap_or(false) {
                     self.state = State::Idle;
                     self.rejoin = Rejoin::lost(now);
+                    crate::WIFI_UP.store(false, std::sync::atomic::Ordering::Relaxed);
                     let _ = self.tell.send(Heard::Lost);
                 }
             }
@@ -186,6 +188,7 @@ impl Radio {
                 let _ = self.store.remove("ssid");
                 let _ = self.store.remove("pass");
                 let _ = self.wifi.disconnect();
+                crate::WIFI_UP.store(false, std::sync::atomic::Ordering::Relaxed);
                 self.state = State::Idle;
                 self.rejoin = Rejoin::default();
                 self.scan();

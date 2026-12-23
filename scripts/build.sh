@@ -4,7 +4,7 @@
 #
 #   scripts/build.sh                 the image with the made-up home (feature "demo")
 #   scripts/build.sh --probe         the test build, image dist/open-cardputer-probe.bin
-#   scripts/build.sh --secure        refused unless OPEN_CARDPUTER_SECURE=burn-fuses-i-understand
+#   scripts/build.sh --secure        image in secure/, never in dist/; refused unless OPEN_CARDPUTER_SECURE=burn-fuses-i-understand
 #   scripts/build.sh --check         the clippy check for the chip, no image
 set -euo pipefail
 

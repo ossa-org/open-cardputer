@@ -68,8 +68,8 @@ Updates go over USB only. The test build, `--probe`, takes keys and gives the pi
 
 | What | Bytes |
 | --- | --- |
-| Image of the whole flash, merged | 1,623,168 |
-| The program in its partition of 3,145,728 | 1,557,632 (49.5 %) |
+| Image of the whole flash, merged | 1,637,920 |
+| The program in its partition of 3,145,728 | 1,572,384 (50.0 %) |
 | Code in flash | 1,039,992 |
 | Read-only data in flash | 399,560 |
 | Code in IRAM | 95,715 |

@@ -19,6 +19,7 @@ features=demo
 defaults="sdkconfig.defaults"
 target=target
 name=open-cardputer
+out=/work/dist
 case "$MODE" in
   probe)
     features=demo,probe
@@ -31,6 +32,7 @@ case "$MODE" in
     defaults="sdkconfig.defaults;sdkconfig.secure"
     target=target/secure
     name=open-cardputer-secure
+    out=/work/secure
     ;;
 esac
 export ESP_IDF_SDKCONFIG_DEFAULTS="$defaults"
@@ -45,12 +47,13 @@ fi
 partitions=partitions.csv
 [ "$MODE" = secure ] && partitions=partitions.secure.csv
 
+mkdir -p "$out"
 cargo build --release --locked --ignore-rust-version --features "$features"
 elf="$CARGO_TARGET_DIR/xtensa-esp32s3-espidf/release/open-cardputer"
 espflash save-image --chip esp32s3 --flash-size 8mb --merge --skip-padding --partition-table "$partitions" \
-  "$elf" "/work/dist/$name.bin"
-cp "$elf" "/work/dist/$name.elf"
+  "$elf" "$out/$name.bin"
+cp "$elf" "$out/$name.elf"
 
-ls -l "/work/dist/$name.bin"
+ls -l "$out/$name.bin"
 xtensa-esp32s3-elf-size "$elf"
 xtensa-esp32s3-elf-size -A "$elf" | grep -E "^\.(dram0|iram0|flash)" || true

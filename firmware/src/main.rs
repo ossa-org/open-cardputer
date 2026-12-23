@@ -21,7 +21,7 @@ mod raw;
 mod store;
 mod ui;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread::{Builder, sleep};
 use std::time::Duration;
@@ -40,6 +40,29 @@ const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 pub static STACK_UI: AtomicUsize = AtomicUsize::new(0);
 pub static STACK_NET: AtomicUsize = AtomicUsize::new(0);
+pub static STACK_MAIN: AtomicUsize = AtomicUsize::new(0);
+pub static WIFI_UP: AtomicBool = AtomicBool::new(false);
+
+/// The heap and the stacks as they are now.
+pub fn memory() -> Memory {
+    let (free, largest, lowest) = raw::heap();
+    Memory {
+        free,
+        largest,
+        lowest,
+        stacks: vec![
+            ("ui", STACK_UI.load(Ordering::Relaxed)),
+            ("net", STACK_NET.load(Ordering::Relaxed)),
+            ("main", STACK_MAIN.load(Ordering::Relaxed)),
+        ],
+    }
+}
+
+/// Whether Wi-Fi has an address.
+#[allow(dead_code)]
+pub fn wifi_up() -> bool {
+    WIFI_UP.load(Ordering::Relaxed)
+}
 
 fn spawn<F>(name: &'static std::ffi::CStr, stack: usize, core: Core, work: F)
 where
@@ -96,18 +119,9 @@ fn main() {
     });
 
     loop {
+        STACK_MAIN.store(raw::stack_left(), Ordering::Relaxed);
         sleep(REPORT_EVERY);
-        let (free, largest, lowest) = raw::heap();
-        let memory = Memory {
-            free,
-            largest,
-            lowest,
-            stacks: vec![
-                ("ui", STACK_UI.load(Ordering::Relaxed)),
-                ("net", STACK_NET.load(Ordering::Relaxed)),
-                ("main", raw::stack_left()),
-            ],
-        };
+        let memory = memory();
         log::info!("{}", memory.line());
     }
 }

@@ -54,6 +54,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -I scripts/test_probe.py
+      - run: python3 -I scripts/test_flash.py
       - run: scripts/build.sh --check
       - run: scripts/build.sh
       - run: scripts/build.sh --probe

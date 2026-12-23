@@ -247,6 +247,7 @@ pub fn run(
                 match command {
                     Ok(Command::Ping) => probe.pong(),
                     Ok(Command::Shot) => probe.shot(&canvas, face.screen()),
+                    Ok(Command::Mem) => probe.mem(),
                     Ok(Command::Key(key)) => {
                         dimmer.touch(now);
                         let _ = face.press(key, now);

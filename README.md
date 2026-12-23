@@ -15,7 +15,7 @@ A remote for [Open Home](https://github.com/ossa-org/open-home), on the M5Stack 
 </div>
 
 > [!NOTE]
-> The program for the device is not here yet. Until then, every screen and every key works in a simulator on your computer, with a made-up home.
+> The program for the device is here, and it is not tried on a device yet. It shows a made-up home over a real Wi-Fi. Pairing with a real Open Home comes next. Every screen and every key also works in a simulator on your computer.
 
 ## Why
 
@@ -85,6 +85,15 @@ A window opens with the screen, enlarged. It takes the arrows, Enter for OK, Tab
 
 On Linux the window needs a few libraries. The [CI workflow](.github/workflows/ci.yml) has the line that installs them on Ubuntu.
 
+To put it on a Cardputer, you need [Docker](https://www.docker.com) and a USB cable, and nothing else is installed on your computer. Back up the factory flash first, as [firmware/README.md](firmware/README.md) says, then:
+
+```bash
+scripts/build.sh
+scripts/flash.sh --first
+```
+
+Later updates are `scripts/flash.sh`, which keeps the Wi-Fi.
+
 ## Contributing
 
 Contributions are welcome, also from people without a Cardputer. This draws every screen again into `docs/screens`, where the tests compare them:
@@ -93,12 +102,14 @@ Contributions are welcome, also from people without a Cardputer. This draws ever
 cargo run -p open-cardputer-simulator -- shots
 ```
 
-The checks to run before a pull request are in [AGENTS.md](AGENTS.md#commands).
+The checks to run before a pull request are in [AGENTS.md](AGENTS.md#commands). A change of the firmware also runs `scripts/build.sh --check` and `scripts/build.sh`, and `scripts/build.sh --probe` with `scripts/check-no-probe.sh`, in Docker.
 
 | Document | What it is for |
 | --- | --- |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The parts, how they talk, and the memory they take |
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing the repo |
+| [firmware/README.md](firmware/README.md) | Back up, build and flash the device, and the test build |
+| [docs/hardware.md](docs/hardware.md) | The pins and chips, each with its source and how sure it is |
 | [docs/design/mockup.html](docs/design/mockup.html) | The look, as a page that you can click |
 | [docs/screens/](docs/screens) | A picture of every screen |
 

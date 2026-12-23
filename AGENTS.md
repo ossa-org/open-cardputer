@@ -29,6 +29,7 @@ scripts/build.sh --probe
 scripts/build.sh --check
 scripts/check-no-probe.sh
 python3 -I scripts/test_probe.py
+python3 -I scripts/test_flash.py
 ```
 
 `shots` writes a picture of every screen into `docs/screens`. A test compares the face with them, so look at the new pictures when a screen changes, and keep them in the same change.
