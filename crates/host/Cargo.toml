@@ -16,7 +16,7 @@ open-cardputer-home.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 getrandom = "0.3"
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 serde_json.workspace = true
 
 [dev-dependencies]
