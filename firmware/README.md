@@ -1,6 +1,6 @@
 # Firmware
 
-The program of the Cardputer ADV. It puts `crates/face` on the screen, reads the keyboard, joins Wi-Fi and has a TLS connection that tells the SHA-256 of the certificate it spoke with. The logic that needs no hardware is in `crates/board` and is tested on a computer. This folder is only the glue to the chip, and it is built in Docker, so nothing is installed on the computer.
+The program of the Cardputer and the Cardputer ADV; it finds out by itself which one it runs on. It puts `crates/face` on the screen, reads the keyboard, joins Wi-Fi and has a TLS connection that tells the SHA-256 of the certificate it spoke with. The logic that needs no hardware is in `crates/board` and is tested on a computer. This folder is only the glue to the chip, and it is built in Docker, so nothing is installed on the computer.
 
 In this stage the screen shows the made-up home of the face, and the real Wi-Fi flow runs under it: scan, pick a network, type the password on the device.
 

@@ -5,7 +5,7 @@
   <img src="docs/images/banner-light.svg" width="100%" alt="Open Cardputer. The things in your home, in your pocket. A lamp, the weather, a robot and Open Home let go of lines that lead far away, and connect to the Open Cardputer mark, a small computer with a round screen above its keys, instead.">
 </picture>
 
-A remote for [Open Home](https://github.com/ossa-org/open-home), on the M5Stack Cardputer ADV.
+A remote for [Open Home](https://github.com/ossa-org/open-home), on the M5Stack Cardputer.
 
 [![CI](https://github.com/ossa-org/open-cardputer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ossa-org/open-cardputer/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/Licence-MIT%20or%20Apache--2.0-555?labelColor=333)](#license)
@@ -61,7 +61,7 @@ It speaks English, German, Spanish, French, Italian, Dutch, Polish, Portuguese a
 
 | | |
 | --- | --- |
-| Computer | [M5Stack Cardputer ADV](https://docs.m5stack.com/en/core/Cardputer-Adv), with an ESP32-S3 |
+| Computer | M5Stack [Cardputer](https://docs.m5stack.com/en/core/Cardputer) or [Cardputer ADV](https://docs.m5stack.com/en/core/Cardputer-Adv), with an ESP32-S3 |
 | Screen | 240 by 135 pixels |
 | Keys | 56 |
 | Memory | 512 KB, and 8 MB of flash |

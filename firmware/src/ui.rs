@@ -172,7 +172,21 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
     let mut keypad = start(
         "keys",
         &mut failed,
-        Keypad::new(i2c0, pins.gpio8, pins.gpio9, pins.gpio11),
+        Keypad::new(
+            i2c0,
+            pins.gpio8,
+            pins.gpio9,
+            pins.gpio11,
+            [
+                pins.gpio13.degrade_input(),
+                pins.gpio15.degrade_input(),
+                pins.gpio3.degrade_input(),
+                pins.gpio4.degrade_input(),
+                pins.gpio5.degrade_input(),
+                pins.gpio6.degrade_input(),
+                pins.gpio7.degrade_input(),
+            ],
+        ),
     );
     let mut battery = start("battery", &mut failed, Battery::new(adc1, pins.gpio10));
 
@@ -201,6 +215,8 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
     };
     let mut next_battery = now;
     let mut drawn = false;
+    #[cfg(feature = "probe")]
+    let mut health = open_cardputer_board::probe::Health::default();
 
     loop {
         raw::feed_watchdog();
@@ -254,11 +270,12 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
 
         if now >= next_battery {
             next_battery = now + BATTERY_EVERY_MS;
-            if let Some(percent) = battery
-                .as_mut()
-                .and_then(Battery::millivolts)
-                .and_then(|millivolts| gauge.push(millivolts))
+            let millivolts = battery.as_mut().and_then(Battery::millivolts);
+            #[cfg(feature = "probe")]
             {
+                health.millivolts = millivolts;
+            }
+            if let Some(percent) = millivolts.and_then(|millivolts| gauge.push(millivolts)) {
                 wishes.extend(face.hear(
                     News::Battery {
                         percent,
@@ -280,7 +297,10 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
             while let Some(command) = probe.next() {
                 match command {
                     Ok(Command::Ping) => probe.pong(&failed),
-                    Ok(Command::Mem) => probe.mem(&failed),
+                    Ok(Command::Mem) => {
+                        probe.mem(health, &failed);
+                        health.longest_ms = 0;
+                    }
                     Ok(Command::Shot) => {
                         face.draw(&mut canvas);
                         drawn = true;
@@ -328,6 +348,10 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
             }
         }
 
+        #[cfg(feature = "probe")]
+        {
+            health.longest_ms = health.longest_ms.max(clock::now() - now);
+        }
         crate::STACK_UI.store(raw::stack_left(), Ordering::Relaxed);
         sleep(Duration::from_millis(LOOP_MS));
     }

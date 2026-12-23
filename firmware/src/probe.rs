@@ -6,13 +6,14 @@
 use esp_idf_svc::hal::gpio::{Gpio19, Gpio20};
 use esp_idf_svc::hal::usb_serial::{UsbSerialConfig, UsbSerialDriver, USB_SERIAL};
 
-use open_cardputer_board::probe::{self, Command};
+use open_cardputer_board::probe::{self, Command, Health};
 use open_cardputer_face::Canvas;
 
 use crate::raw;
 
 const LONGEST_LINE: usize = 160;
 const SEND_TICKS: u32 = 100;
+const SEND_AT_ONCE: usize = 64;
 const TLS_TIMEOUT_MS: u32 = 8_000;
 
 /// The serial line of the test build.
@@ -34,12 +35,14 @@ impl Probe {
         })
     }
 
-    fn send(&mut self, bytes: &[u8]) {
+    /// Sends the bytes in small pieces: the driver takes a piece whole or not at all, and never one
+    /// that is larger than its buffer of 256 bytes. False if the computer stopped reading.
+    fn send(&mut self, bytes: &[u8]) -> bool {
         let mut rest = bytes;
         let mut stalled = 0;
         while !rest.is_empty() && stalled < 20 {
             raw::feed_watchdog();
-            match self.serial.write(rest, SEND_TICKS) {
+            match self.serial.write(&rest[..rest.len().min(SEND_AT_ONCE)], SEND_TICKS) {
                 Ok(0) | Err(_) => stalled += 1,
                 Ok(sent) => {
                     rest = &rest[sent..];
@@ -47,6 +50,7 @@ impl Probe {
                 }
             }
         }
+        rest.is_empty()
     }
 
     /// The next whole command, if the line has one. A line that is too long is dropped.
@@ -78,20 +82,18 @@ impl Probe {
     /// Sends the picture of the canvas, or a grey one when the screen may not leave. The canvas has
     /// to be drawn right before, so that it shows `screen` and nothing older.
     pub fn shot(&mut self, canvas: &Canvas, screen: &str, failed: &[&str]) {
-        self.send(probe::hello(failed).as_bytes());
-        let mut out = Vec::new();
-        let mut frame = |bytes: &[u8]| out.extend_from_slice(bytes);
+        let mut heard = self.send(probe::hello(failed).as_bytes());
+        let sink = |piece: &[u8]| heard = heard && self.send(piece);
         if probe::may_show(screen) {
-            probe::encode(canvas.pixels(), &mut frame);
+            probe::encode(canvas.pixels(), sink);
         } else {
-            probe::locked(&mut frame);
+            probe::locked(sink);
         }
-        self.send(&out);
     }
 
-    /// Tells the memory, and whether Wi-Fi is up.
-    pub fn mem(&mut self, failed: &[&str]) {
-        let text = probe::memory(&crate::memory().line(), crate::wifi_up(), failed);
+    /// Tells the memory, whether Wi-Fi is up, the battery and the longest round of the loop.
+    pub fn mem(&mut self, health: Health, failed: &[&str]) {
+        let text = probe::memory(&crate::memory().line(), crate::wifi_up(), health, failed);
         self.send(text.as_bytes());
     }
 
@@ -110,7 +112,9 @@ impl Probe {
                 );
                 self.send(text.as_bytes());
             }
-            Err(error) => self.send(format!("err tls {error}\n").as_bytes()),
+            Err(error) => {
+                self.send(format!("err tls {error}\n").as_bytes());
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "open-cardputer-firmware"
-description = "The program of the Cardputer ADV: the face on the real screen, keys, Wi-Fi and TLS"
+description = "The program of the Cardputer: the face on the real screen, keys, Wi-Fi and TLS"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"

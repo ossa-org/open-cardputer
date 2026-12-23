@@ -76,4 +76,4 @@ Updates go over USB only. The test build, `--probe`, takes keys and gives the pi
 | Static data and bss in DRAM | 20,932 and 15,824 |
 | Stacks | 32,768, 16,384 and 8,192 |
 
-The sizes come from `scripts/build.sh`. How much heap is left at run time shows on the device in the line of the log, and has not been measured yet.
+The sizes come from `scripts/build.sh`. How much heap is left at run time shows on the device in the line of the log; what was measured is in [docs/hardware.md](docs/hardware.md#seen-on-a-device).

@@ -3,6 +3,7 @@
 //!
 //! - random bytes, the heap and the stack counters, the task watchdog and the erasing of NVS, which are plain C
 //!   functions with no pointer that outlives the call;
+//! - the look at which chips answer on the I2C bus, before the pins are given to a driver;
 //! - one TLS connection through `esp-tls` that keeps the certificate of the server it spoke with.
 //!
 //! # Why the chain is not trusted for a self-made certificate
@@ -22,7 +23,13 @@
 use core::ffi::{CStr, c_int, c_void};
 use core::fmt;
 
+use esp_idf_svc::hal::delay::TickType;
+use esp_idf_svc::hal::gpio::{Gpio8, Gpio9};
+use esp_idf_svc::hal::i2c::config::Config;
+use esp_idf_svc::hal::i2c::{I2C0, I2cDriver};
+use esp_idf_svc::hal::units::FromValueType;
 use esp_idf_svc::sys;
+use open_cardputer_board::pins::{I2C_HZ, KEYBOARD_ADDRESS, MOTION_ADDRESSES, SOUND_ADDRESS};
 use sha2::{Digest, Sha256};
 
 /// Fills a buffer with random bytes from the hardware generator. They are random in the sense
@@ -47,6 +54,30 @@ pub fn heap() -> (usize, usize, usize) {
 /// The bytes that the stack of the calling thread has never used, at its worst so far.
 pub fn stack_left() -> usize {
     unsafe { sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) as usize }
+}
+
+/// Whether any chip of the Cardputer ADV answers on its I2C bus. The sound and the motion chip are
+/// asked too, so that an ADV with a broken keyboard is not taken for a Cardputer. The pins are lent
+/// to a driver that is gone when this returns, so nobody else uses them at the same time.
+pub fn bus_answers(
+    i2c: &mut I2C0<'static>,
+    sda: &mut Gpio8<'static>,
+    scl: &mut Gpio9<'static>,
+) -> Result<bool, sys::EspError> {
+    let (i2c, sda, scl) = unsafe { (i2c.reborrow(), sda.reborrow(), scl.reborrow()) };
+    let mut bus = I2cDriver::new(i2c, sda, scl, &Config::new().baudrate(I2C_HZ.Hz()))?;
+    let ticks = TickType::new_millis(50).ticks();
+    let chips = [
+        KEYBOARD_ADDRESS,
+        SOUND_ADDRESS,
+        MOTION_ADDRESSES[0],
+        MOTION_ADDRESSES[1],
+    ];
+    Ok((0..3).any(|_| {
+        chips
+            .iter()
+            .any(|chip| bus.write(*chip, &[0], ticks).is_ok())
+    }))
 }
 
 /// Puts the calling thread under the task watchdog. It has to call [`feed_watchdog`] more often
