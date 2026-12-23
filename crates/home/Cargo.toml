@@ -15,5 +15,5 @@ workspace = true
 open-cardputer-face.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 sha2 = { version = "0.10", default-features = false }
