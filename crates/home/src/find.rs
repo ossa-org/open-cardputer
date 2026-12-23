@@ -7,11 +7,16 @@ use std::net::Ipv4Addr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, Builder};
+use std::time::Duration;
 
 use crate::crypto::HomeKey;
 use crate::link::{Env, Target};
+use crate::ports::Within;
 
-const CONNECT: u64 = 400;
+const CONNECT: Within = Within {
+    reach: Duration::from_millis(400),
+    all: Duration::from_millis(4000),
+};
 const ANSWER: u64 = 3000;
 
 /// A portal that answered.

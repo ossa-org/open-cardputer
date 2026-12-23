@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use open_cardputer_home::ports::{Connection, Dial};
+use open_cardputer_home::ports::{Connection, Dial, Within};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring, verify_tls12_signature, verify_tls13_signature};
@@ -148,15 +148,15 @@ impl Connection for Tls {
 }
 
 impl Dial for Rustls {
-    fn connect(&self, host: &str, port: u16, within: Duration) -> io::Result<Box<dyn Connection>> {
+    fn connect(&self, host: &str, port: u16, within: Within) -> io::Result<Box<dyn Connection>> {
         let address = (host, port)
             .to_socket_addrs()?
             .next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))?;
-        let socket = TcpStream::connect_timeout(&address, within)?;
+        let socket = TcpStream::connect_timeout(&address, within.reach)?;
         socket.set_nodelay(true)?;
-        socket.set_read_timeout(Some(within))?;
-        socket.set_write_timeout(Some(within))?;
+        socket.set_read_timeout(Some(within.all))?;
+        socket.set_write_timeout(Some(within.all))?;
         let trusted = Arc::new(AtomicBool::new(false));
         let config = ClientConfig::builder_with_provider(Arc::clone(&self.provider))
             .with_protocol_versions(&[&rustls::version::TLS13])

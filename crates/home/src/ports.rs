@@ -21,12 +21,23 @@ pub trait Connection: Read + Write + Send {
     fn limit(&mut self, wait: Duration) -> io::Result<()>;
 }
 
+/// How long opening a connection may take. Nobody at an address is known soon, while a handshake on a
+/// small chip takes long, so the two have limits of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Within {
+    /// Until the name is resolved and the socket is connected.
+    pub reach: Duration,
+    /// Until everything is done: the name, the socket and the handshake.
+    pub all: Duration,
+}
+
 /// Opens connections. It resolves the name, connects the socket within the time, and makes the
 /// handshake.
 pub trait Dial: Send + Sync {
     /// A connection to `host` (an address such as `192.168.1.20`, or a name) on `port`. A closed port
-    /// or a host that does not answer fails within `within`.
-    fn connect(&self, host: &str, port: u16, within: Duration) -> io::Result<Box<dyn Connection>>;
+    /// or a host that does not answer fails within `within.reach`, and a handshake that does not end
+    /// fails within `within.all`.
+    fn connect(&self, host: &str, port: u16, within: Within) -> io::Result<Box<dyn Connection>>;
 }
 
 /// What is kept between starts, in a place that survives a reset.

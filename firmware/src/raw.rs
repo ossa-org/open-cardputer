@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 
 use esp_idf_svc::sys;
 use open_cardputer_board::entropy::Gate;
+use open_cardputer_home::ports::Within;
 use sha2::{Digest, Sha256};
 
 const WAIT_FOR_RADIO: Duration = Duration::from_millis(20);
@@ -237,16 +238,18 @@ fn wait_readable(socket: i32, most: Duration) {
 }
 
 impl Tls {
-    /// Connects to `host` and `port`, and finishes the handshake, all within `within`: the name, the
-    /// TCP connection and the handshake share one deadline. The connection is made by the standard
+    /// Connects to `host` and `port`, and finishes the handshake, all within `within.all`: the
+    /// name, the TCP connection and the handshake share one deadline, and the first two also have the
+    /// shorter one of `within.reach`. The connection is made by the standard
     /// library so that a closed port or a silent host fails on time and costs no TLS, and the
     /// handshake runs on a socket that does not block, so that a server that sends a byte now and
     /// then cannot hold it past the deadline. The chain is checked against the name only when
     /// `host` is a name: a bare address cannot be trusted by a chain, so `trusted` is then false.
-    pub fn connect(host: &str, port: u16, within: Duration) -> Result<(Self, Peer), TlsError> {
-        let deadline = Instant::now() + within;
-        let address = resolve(host, port, within)?;
-        let stream = TcpStream::connect_timeout(&address, left(deadline, "tcp")?).map_err(|error| TlsError {
+    pub fn connect(host: &str, port: u16, within: Within) -> Result<(Self, Peer), TlsError> {
+        let start = Instant::now();
+        let (reach, deadline) = (start + within.reach.min(within.all), start + within.all);
+        let address = resolve(host, port, within.reach.min(within.all))?;
+        let stream = TcpStream::connect_timeout(&address, left(reach, "tcp")?).map_err(|error| TlsError {
             stage: "tcp",
             code: if error.kind() == std::io::ErrorKind::TimedOut {
                 TIMED_OUT

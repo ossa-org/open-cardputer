@@ -7,17 +7,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use open_cardputer_face::{Canvas, Face, Key, News, Settings, Wish};
-use open_cardputer_home::ports::{Connection, Dial, Ports, Store};
+use open_cardputer_home::ports::{Connection, Dial, Ports, Store, Within};
 use open_cardputer_home::{Config, Home, Running};
 use open_cardputer_host::{MemoryStore, Os, Rustls, Scaled};
 
-/// Dials like rustls, but a name can be mapped to another address, and every ask is written down.
+/// Dials like rustls, but a name can be mapped to another address, a handshake there can be said to
+/// take long, and every ask is written down.
 #[derive(Debug)]
 pub struct Remap {
     inner: Rustls,
     pub map: Mutex<HashMap<String, (String, u16)>>,
     pub asked: Mutex<Vec<(String, u16)>>,
     pub direct: bool,
+    pub handshake: Mutex<Duration>,
 }
 
 impl Remap {
@@ -27,6 +29,7 @@ impl Remap {
             map: Mutex::new(HashMap::new()),
             asked: Mutex::new(Vec::new()),
             direct,
+            handshake: Mutex::new(Duration::ZERO),
         }
     }
 
@@ -43,13 +46,15 @@ impl Remap {
 }
 
 impl Dial for Remap {
-    fn connect(&self, host: &str, port: u16, within: Duration) -> io::Result<Box<dyn Connection>> {
+    fn connect(&self, host: &str, port: u16, within: Within) -> io::Result<Box<dyn Connection>> {
         self.asked
             .lock()
             .expect("asked")
             .push((host.to_owned(), port));
+        let handshake = *self.handshake.lock().expect("handshake");
         let mapped = self.map.lock().expect("map").get(host).cloned();
         match mapped {
+            Some(_) if handshake > within.all => Err(io::ErrorKind::TimedOut.into()),
             Some((real, port)) => self.inner.connect(&real, port, within),
             None if self.direct => self.inner.connect(host, port, within),
             None => Err(io::ErrorKind::ConnectionRefused.into()),

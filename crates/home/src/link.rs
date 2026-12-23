@@ -5,16 +5,20 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::crypto::{self, DeviceKey, HomeKey, hex, unhex};
 use crate::http::{Fail, Http, Request};
-use crate::ports::Ports;
+use crate::ports::{Ports, Within};
 use crate::runtime::Config;
 
-const CONNECT: u64 = 5000;
+const CONNECT: Within = Within {
+    reach: Duration::from_millis(5000),
+    all: Duration::from_millis(8000),
+};
 const SMALL: usize = 8 * 1024;
 const ANSWER: u64 = 10_000;
 
@@ -194,16 +198,17 @@ impl Env {
         self.open_within(target, CONNECT, ANSWER)
     }
 
-    /// Connects within `connect` milliseconds, and waits at most `answer` for each answer.
-    pub fn open_within(&self, target: &Target, connect: u64, answer: u64) -> Result<Link, Trouble> {
+    /// Connects within `connect`, and waits at most `answer` for each answer.
+    pub fn open_within(
+        &self,
+        target: &Target,
+        connect: Within,
+        answer: u64,
+    ) -> Result<Link, Trouble> {
         let conn = self
             .ports
             .dial
-            .connect(
-                &target.host,
-                target.port,
-                std::time::Duration::from_millis(connect),
-            )
+            .connect(&target.host, target.port, connect)
             .map_err(Fail::from)?;
         Ok(Link {
             http: Http::new(conn, Arc::clone(&self.ports.clock), Arc::clone(&self.stop)),

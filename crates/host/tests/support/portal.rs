@@ -832,7 +832,7 @@ impl open_cardputer_home::ports::Dial for FakeDial {
         &self,
         _: &str,
         _: u16,
-        _: Duration,
+        _: open_cardputer_home::ports::Within,
     ) -> std::io::Result<Box<dyn open_cardputer_home::ports::Connection>> {
         let id = self.count.fetch_add(1, Ordering::SeqCst) + 1;
         let leaf = self

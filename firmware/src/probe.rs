@@ -10,12 +10,16 @@ use esp_idf_svc::hal::usb_serial::{UsbSerialConfig, UsbSerialDriver, USB_SERIAL}
 
 use open_cardputer_board::probe::{self, Command};
 use open_cardputer_face::Canvas;
+use open_cardputer_home::ports::Within;
 
 use crate::raw;
 
 const LONGEST_LINE: usize = 160;
 const SEND_TICKS: u32 = 100;
-const TLS_TIMEOUT: Duration = Duration::from_secs(8);
+const TLS_TIMEOUT: Within = Within {
+    reach: Duration::from_secs(8),
+    all: Duration::from_secs(8),
+};
 
 /// The serial line of the test build.
 pub struct Probe {

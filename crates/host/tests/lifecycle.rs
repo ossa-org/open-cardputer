@@ -197,6 +197,25 @@ fn the_search_asks_only_private_addresses_and_takes_the_only_home_at_once() {
 }
 
 #[test]
+fn the_search_finds_a_home_although_the_handshake_of_a_small_chip_takes_seconds() {
+    let portal = start();
+    portal.open_window();
+    let dial = Arc::new(Remap::new(false));
+    dial.put("192.168.1.20", portal.address);
+    *dial.handshake.lock().expect("handshake") = Duration::from_millis(2500);
+    let mut rig = Rig::with(
+        Arc::new(MemoryStore::new()),
+        Arc::clone(&dial),
+        SPEED,
+        roomy(),
+    );
+    rig.online_as(Ipv4Addr::new(192, 168, 1, 5));
+    rig.until("the code of the found home", 20, |rig| {
+        rig.screen() == "code"
+    });
+}
+
+#[test]
 fn a_public_own_address_asks_nobody() {
     let dial = Arc::new(Remap::new(false));
     let mut rig = Rig::with(

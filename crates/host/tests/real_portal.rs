@@ -71,7 +71,14 @@ fn call(
     body: &[u8],
     kind: &str,
 ) -> std::io::Result<Answer> {
-    let mut connection = Rustls::new().connect("127.0.0.1", port, Duration::from_secs(5))?;
+    let mut connection = Rustls::new().connect(
+        "127.0.0.1",
+        port,
+        open_cardputer_home::ports::Within {
+            reach: Duration::from_secs(5),
+            all: Duration::from_secs(5),
+        },
+    )?;
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n",
         body.len()

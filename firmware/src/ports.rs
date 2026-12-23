@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use esp_idf_svc::sys::EspError;
 use open_cardputer_board::tls::{connect_error, read_error, write_error};
-use open_cardputer_home::ports::{Clock, Connection, Dial, Ports, Slot, Store};
+use open_cardputer_home::ports::{Clock, Connection, Dial, Ports, Slot, Store, Within};
 
 use crate::clock;
 use crate::random::Hardware;
@@ -81,7 +81,7 @@ impl Connection for Link {
 struct Mbed;
 
 impl Dial for Mbed {
-    fn connect(&self, host: &str, port: u16, within: Duration) -> io::Result<Box<dyn Connection>> {
+    fn connect(&self, host: &str, port: u16, within: Within) -> io::Result<Box<dyn Connection>> {
         let (tls, peer) = Tls::connect(host, port, within).map_err(|error| {
             if error.is_timeout() {
                 io::Error::from(io::ErrorKind::TimedOut)

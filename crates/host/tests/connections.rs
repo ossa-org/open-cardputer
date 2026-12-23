@@ -345,7 +345,7 @@ impl Dial for Trusting {
         &self,
         host: &str,
         port: u16,
-        within: std::time::Duration,
+        within: open_cardputer_home::ports::Within,
     ) -> std::io::Result<Box<dyn Connection>> {
         Ok(Box::new(Sure(self.0.connect(host, port, within)?)))
     }
