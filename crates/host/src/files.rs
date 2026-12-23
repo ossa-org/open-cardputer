@@ -31,7 +31,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 #[derive(Debug, Default)]
 pub struct MemoryStore {
     slots: Mutex<BTreeMap<&'static str, Vec<u8>>>,
-    refusing: std::sync::atomic::AtomicUsize,
+    refusing: Mutex<usize>,
 }
 
 impl MemoryStore {
@@ -41,8 +41,9 @@ impl MemoryStore {
 
     /// Makes the next `count` writes fail, like a flash that is full for a while.
     pub fn refuse_writes(&self, count: usize) {
-        self.refusing
-            .store(count, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut left) = self.refusing.lock() {
+            *left = count;
+        }
     }
 }
 
@@ -53,14 +54,12 @@ impl Store for MemoryStore {
     }
 
     fn write(&self, slot: Slot, bytes: &[u8]) -> io::Result<()> {
-        let refused = self.refusing.fetch_update(
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-            |left| left.checked_sub(1),
-        );
-        if refused.is_ok() {
+        let mut left = self.refusing.lock().map_err(|_| io::Error::other("lock"))?;
+        if *left > 0 {
+            *left -= 1;
             return Err(io::Error::other("full"));
         }
+        drop(left);
         let mut slots = self.slots.lock().map_err(|_| io::Error::other("lock"))?;
         slots.insert(name(slot), bytes.to_vec());
         Ok(())
