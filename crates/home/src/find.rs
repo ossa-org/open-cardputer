@@ -1,11 +1,12 @@
 //! Finding the portal without mDNS, since a portal in a container cannot announce itself: every
 //! address of the own /24 network is asked on one port, a few at a time, with a hello. The port is
-//! the usual one, or for a home that is already paired the one it was paired on. A host answers only when it is a portal: it has a home key and signed the nonce, and the
-//! leaf of the connection is in the list that it signed. Only private addresses are asked.
+//! the usual one, or for a home that is already paired the one it was paired on. A host answers only
+//! when it is a portal: it has a home key and signed the nonce, and the leaf of the connection is in
+//! the list that it signed. Only private addresses are asked.
 
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, Builder};
 use std::time::Duration;
 
@@ -44,12 +45,14 @@ fn probe(env: &Env, host: Ipv4Addr, port: u16) -> Option<Found> {
     })
 }
 
-/// Asks the network of `own` on `port`, and stops early when `cancelled` says so. When there is no
-/// memory for a thread of its own, the calling thread asks.
+/// Asks the network of `own` on `port`, and stops early when `cancelled` says so, or when a portal
+/// was found that is `enough`. When there is no memory for a thread of its own, the calling thread
+/// asks.
 pub(crate) fn search(
     env: &Env,
     own: Ipv4Addr,
     port: u16,
+    enough: &(dyn Fn(&Found) -> bool + Sync),
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Vec<Found> {
     if !asked(own) {
@@ -58,20 +61,22 @@ pub(crate) fn search(
     let [a, b, c, _] = own.octets();
     let next = AtomicUsize::new(1);
     let found = Mutex::new(Vec::new());
+    let done = AtomicBool::new(false);
     let work = || {
         loop {
             let last = next.fetch_add(1, Ordering::SeqCst);
-            if last > 254 || cancelled() {
+            if last > 254 || done.load(Ordering::SeqCst) || cancelled() {
                 break;
             }
             let host = Ipv4Addr::new(a, b, c, last as u8);
             if host == own {
                 continue;
             }
-            if let Some(one) = probe(env, host, port)
-                && let Ok(mut list) = found.lock()
-            {
-                list.push(one);
+            if let Some(one) = probe(env, host, port) {
+                done.fetch_or(enough(&one), Ordering::SeqCst);
+                if let Ok(mut list) = found.lock() {
+                    list.push(one);
+                }
             }
         }
     };

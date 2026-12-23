@@ -14,6 +14,7 @@ use crate::facet::Facet;
 use crate::icons::Icon;
 use crate::look::{self, Ctx, HUES, Look, TONE_SATURATION};
 use crate::model::{Input, Palette, Pool, Range, Shape, Thing, Told, Unit, Value};
+use crate::outbox::Outbox;
 use crate::text::Type;
 use crate::words::{Language, Words, plain};
 
@@ -72,6 +73,7 @@ pub enum News {
     Joining(String),
     JoinFailed,
     Online,
+    Searching,
     Homes(Vec<Home>),
     Waiting,
     Code(String),
@@ -89,6 +91,11 @@ pub enum News {
         thing: String,
     },
     Lost,
+    Done {
+        plugin: String,
+        thing: String,
+        what: String,
+    },
     Refused {
         plugin: String,
         thing: String,
@@ -184,9 +191,7 @@ const GLIDE: u64 = 180;
 const SLIDE: u64 = 170;
 const NOTICE: u64 = 900;
 const HOLD: u64 = 2000;
-const GIVE_UP: u64 = 10_000;
 const MAX_LIST: usize = 32;
-const PACE: u64 = 200;
 
 #[derive(Debug)]
 enum Screen {
@@ -204,6 +209,7 @@ enum Screen {
         failed: bool,
     },
     Joining(String),
+    Searching,
     Homes {
         list: Vec<Home>,
         selected: usize,
@@ -256,10 +262,17 @@ struct Hold {
     prop: Box<str>,
     told: Value,
     heard: bool,
-    until: u64,
-    give_up: u64,
-    sent: Option<u64>,
-    pending: Option<Json>,
+    until: Option<u64>,
+}
+
+impl Hold {
+    fn is_of(&self, plugin: &str, thing: &str, prop: &str) -> bool {
+        *self.plugin == *plugin && *self.thing == *thing && *self.prop == *prop
+    }
+
+    fn is_over(&self, now: u64) -> bool {
+        self.until.is_some_and(|until| now >= until)
+    }
 }
 
 struct State {
@@ -282,6 +295,7 @@ struct State {
     palette: bool,
     notice: Option<(Notice, u64)>,
     holds: Vec<Hold>,
+    outbox: Outbox,
     anchor: Option<Anchor>,
     dirty: bool,
 }
@@ -391,6 +405,7 @@ impl Face {
             palette: false,
             notice: None,
             holds: Vec::new(),
+            outbox: Outbox::default(),
             anchor: None,
             dirty: true,
         };
@@ -531,6 +546,7 @@ impl Face {
             Screen::Networks { .. } => "networks",
             Screen::Password { .. } => "password",
             Screen::Joining(_) => "joining",
+            Screen::Searching => "searching",
             Screen::Homes { .. } => "homes",
             Screen::NoHome => "no-home",
             Screen::Address { .. } => "address",
@@ -708,6 +724,12 @@ impl State {
                     self.screen = Screen::Connecting;
                 }
             }
+            News::Searching => {
+                if self.in_setup() && !matches!(self.screen, Screen::Address { .. }) {
+                    self.dirty = true;
+                    self.screen = Screen::Searching;
+                }
+            }
             News::Homes(mut list) => {
                 self.dirty = true;
                 list.retain(|home| home.id.len() <= crate::model::MAX_TEXT);
@@ -746,15 +768,17 @@ impl State {
                 self.dirty = true;
                 self.things.clear();
                 self.holds.clear();
+                self.outbox.clear();
                 self.at = 0;
                 self.lost = false;
                 self.confirm = false;
-                self.screen = Screen::Connecting;
+                self.screen = Screen::Waiting;
             }
             News::Stranger => {
                 self.dirty = true;
                 self.things.clear();
                 self.holds.clear();
+                self.outbox.clear();
                 self.at = 0;
                 self.lost = false;
                 self.screen = Screen::Stranger;
@@ -769,16 +793,8 @@ impl State {
                         Self::guard(&mut self.holds, before, new, now);
                     }
                 }
-                let alive: Vec<_> = list
-                    .iter()
-                    .map(|t| (t.plugin.clone(), t.id.clone()))
-                    .collect();
-                self.holds.retain(|h| {
-                    alive
-                        .iter()
-                        .any(|(p, i)| **p == *h.plugin && **i == *h.thing)
-                });
                 self.things = list;
+                self.forget_gone();
                 drop(old);
                 self.pool.prune();
                 self.arrange();
@@ -807,9 +823,7 @@ impl State {
                     .unwrap_or_else(|| (self.key_of(), self.on_device()));
                 self.things.retain(|thing| thing.fresh);
                 self.things.shrink_to_fit();
-                let things = &self.things;
-                self.holds
-                    .retain(|h| things.iter().any(|t| t.same(&h.plugin, &h.thing)));
+                self.forget_gone();
                 self.pool.prune();
                 self.arrange();
                 self.screen = Screen::Home;
@@ -830,8 +844,7 @@ impl State {
             News::Gone { plugin, thing } => {
                 let (key, device) = (self.key_of(), self.on_device());
                 self.things.retain(|t| !t.same(&plugin, &thing));
-                self.holds
-                    .retain(|h| !(*h.plugin == *plugin && *h.thing == *thing));
+                self.forget_gone();
                 self.pool.prune();
                 self.reposition(key, device);
             }
@@ -841,11 +854,26 @@ impl State {
                     self.dirty = true;
                 }
             }
+            News::Done {
+                plugin,
+                thing,
+                what,
+            } => {
+                self.outbox.answered(&plugin, &thing, &what);
+                self.release(&plugin, &thing, &what, now);
+                self.send(now, wishes);
+            }
             News::Refused {
                 plugin,
                 thing,
                 what,
-            } => self.refuse(&plugin, &thing, &what, now),
+            } => {
+                self.outbox.answered(&plugin, &thing, &what);
+                if !self.outbox.has(&plugin, &thing, &what) {
+                    self.refuse(&plugin, &thing, &what, now);
+                }
+                self.send(now, wishes);
+            }
             News::Battery { percent, charging } => {
                 self.device.props[0].value = Value::Num(f64::from(percent.min(100)));
                 self.charging = charging;
@@ -863,15 +891,39 @@ impl State {
         !matches!(self.screen, Screen::Home)
     }
 
-    fn refuse(&mut self, plugin: &str, thing: &str, what: &str, now: u64) {
-        if let Some(found) = self
-            .holds
-            .iter()
-            .position(|h| *h.plugin == *plugin && *h.thing == *thing && *h.prop == *what)
-        {
+    fn forget_gone(&mut self) {
+        let things = &self.things;
+        let is_here = |plugin: &str, thing: &str| things.iter().any(|t| t.same(plugin, thing));
+        self.holds.retain(|h| is_here(&h.plugin, &h.thing));
+        self.outbox.keep(is_here);
+    }
+
+    fn send(&mut self, now: u64, wishes: &mut Vec<Wish>) {
+        wishes.extend(self.outbox.due(now).into_iter().map(Wish::Act));
+    }
+
+    /// The home has taken a change. When no newer one is behind it, the value is held a little
+    /// longer, until the news of it has come.
+    fn release(&mut self, plugin: &str, thing: &str, what: &str, now: u64) {
+        if self.outbox.has(plugin, thing, what) {
+            return;
+        }
+        let hold = self.holds.iter_mut().find(|h| h.is_of(plugin, thing, what));
+        if let Some(hold) = hold {
+            hold.until = Some(now + HOLD);
+        }
+    }
+
+    fn take_back(&mut self, plugin: &str, thing: &str, what: &str) {
+        let found = self.holds.iter().position(|h| h.is_of(plugin, thing, what));
+        if let Some(found) = found {
             let hold = self.holds.remove(found);
             self.show_again(&hold.plugin, &hold.thing, &hold.prop, hold.told);
         }
+    }
+
+    fn refuse(&mut self, plugin: &str, thing: &str, what: &str, now: u64) {
+        self.take_back(plugin, thing, what);
         self.fill = None;
         self.glide = None;
         self.notice = Some((Notice::Refused, now + NOTICE));
@@ -888,8 +940,9 @@ impl State {
         self.dirty = true;
     }
 
-    /// Lets news of a thing in without undoing a change that is being made, for as long as a
-    /// change is held. News after that is the home telling what is true, and ends the hold.
+    /// Lets news of a thing in without undoing a change that is being made. A change is held until
+    /// the home has answered it and had the time to tell the result. News after that is the home
+    /// telling what is true, and ends the hold.
     fn guard(holds: &mut Vec<Hold>, old: &Thing, new: &mut Thing, now: u64) {
         holds.retain_mut(|hold| {
             if !old.same(&hold.plugin, &hold.thing) {
@@ -898,7 +951,7 @@ impl State {
             let Some(told) = new.props.iter_mut().find(|p| *p.name == *hold.prop) else {
                 return true;
             };
-            if now >= hold.until && hold.pending.is_none() {
+            if hold.is_over(now) {
                 return false;
             }
             let Some(local) = old.props.iter().find(|p| *p.name == *hold.prop) else {
@@ -933,39 +986,35 @@ impl State {
             self.notice = None;
             self.dirty = true;
         }
-        let mut holds = std::mem::take(&mut self.holds);
-        let mut again = Vec::new();
-        holds.retain_mut(|hold| {
-            if let Some(json) = hold
-                .pending
-                .take_if(|_| hold.sent.is_none_or(|sent| now >= sent + PACE))
-            {
-                hold.sent = Some(now);
-                wishes.push(Wish::Act(Act {
-                    plugin: hold.plugin.to_string(),
-                    thing: hold.thing.to_string(),
-                    action: Do::Write {
-                        property: hold.prop.to_string(),
-                        value: json,
-                    },
-                }));
+        for (plugin, thing, what) in self.outbox.give_up(now) {
+            if !self.outbox.has(&plugin, &thing, &what) {
+                self.take_back(&plugin, &thing, &what);
             }
-            let settled = hold.pending.is_none()
-                && ((now >= hold.until && hold.heard) || now >= hold.give_up);
-            if settled {
-                let told = std::mem::replace(&mut hold.told, Value::Null);
-                again.push((
-                    hold.plugin.clone(),
-                    hold.thing.clone(),
-                    hold.prop.clone(),
-                    told,
-                ));
-            }
-            !settled
-        });
+        }
+        self.send(now, wishes);
+        self.hold_palette(now);
+        let (over, holds) = std::mem::take(&mut self.holds)
+            .into_iter()
+            .partition(|hold| hold.is_over(now));
         self.holds = holds;
-        for (plugin, thing, prop, told) in again {
-            self.show_again(&plugin, &thing, &prop, told);
+        let over: Vec<Hold> = over;
+        for hold in over.into_iter().filter(|hold| hold.heard) {
+            self.show_again(&hold.plugin, &hold.thing, &hold.prop, hold.told);
+        }
+    }
+
+    /// Holds the colour for as long as the palette is open, because the home rounds a colour to what
+    /// a lamp can show, and that would move the mark under the hand.
+    fn hold_palette(&mut self, now: u64) {
+        let Some(Facet::Colour { prop, .. }) = self.facet_now().filter(|_| self.palette) else {
+            return;
+        };
+        let thing = self.card(self.at);
+        let (plugin, id) = (thing.plugin.clone(), thing.id.clone());
+        let name = thing.prop(prop).name.clone();
+        let hold = self.holds.iter_mut().find(|h| h.is_of(&plugin, &id, &name));
+        if let Some(until) = hold.and_then(|hold| hold.until.as_mut()) {
+            *until = now + HOLD;
         }
     }
 
@@ -1080,7 +1129,7 @@ impl State {
                     self.screen = Screen::Connecting;
                 }
             }
-            Screen::Waiting | Screen::Code(_) | Screen::NoWifi => {
+            Screen::Searching | Screen::Waiting | Screen::Code(_) | Screen::NoWifi => {
                 if key == Key::Esc {
                     self.screen = Screen::Scanning;
                     wishes.push(Wish::Scan);
@@ -1266,7 +1315,7 @@ impl State {
         }
     }
 
-    /// Shows a new value at once and asks for it, at most 5 times a second.
+    /// Shows a new value at once and asks for it.
     fn write(&mut self, prop: u8, value: Value, now: u64, wishes: &mut Vec<Wish>) {
         let bad = match value {
             Value::Num(number) => !number.is_finite(),
@@ -1282,57 +1331,53 @@ impl State {
         let slot = &mut thing.props[usize::from(prop)];
         let (name, told) = (slot.name.clone(), slot.value.clone());
         slot.value = value.clone();
-        let json = value_json(&value);
-        let found = self
-            .holds
-            .iter()
-            .position(|h| h.plugin == plugin && h.thing == id && h.prop == name);
-        let hold = match found {
-            Some(found) => &mut self.holds[found],
-            None => {
-                self.holds.push(Hold {
-                    plugin: plugin.clone(),
-                    thing: id.clone(),
-                    prop: name.clone(),
-                    told,
-                    heard: false,
-                    until: 0,
-                    give_up: 0,
-                    sent: None,
-                    pending: None,
-                });
-                self.holds.last_mut().expect("just pushed")
-            }
+        let act = Act {
+            plugin: plugin.to_string(),
+            thing: id.to_string(),
+            action: Do::Write {
+                property: name.to_string(),
+                value: value_json(&value),
+            },
         };
-        hold.until = now + HOLD;
-        hold.give_up = now + GIVE_UP;
-        hold.heard = false;
-        if hold.sent.is_none_or(|sent| now >= sent + PACE) {
-            hold.sent = Some(now);
-            hold.pending = None;
-            wishes.push(Wish::Act(Act {
-                plugin: plugin.to_string(),
-                thing: id.to_string(),
-                action: Do::Write {
-                    property: name.to_string(),
-                    value: json,
-                },
-            }));
+        let held = self.holds.iter_mut().find(|h| h.is_of(&plugin, &id, &name));
+        if let Some(hold) = held {
+            hold.until = None;
         } else {
-            hold.pending = Some(json);
+            self.holds.push(Hold {
+                plugin,
+                thing: id,
+                prop: name,
+                told,
+                heard: false,
+                until: None,
+            });
         }
+        self.ask(act, now, wishes);
     }
 
-    fn call(&mut self, action: u8, input: Json, wishes: &mut Vec<Wish>) {
+    fn ask(&mut self, act: Act, now: u64, wishes: &mut Vec<Wish>) {
+        let (plugin, thing) = (act.plugin.clone(), act.thing.clone());
+        let what = match &act.action {
+            Do::Write { property, .. } => property.clone(),
+            Do::Call { action, .. } => action.clone(),
+        };
+        if !self.outbox.ask(act) {
+            self.refuse(&plugin, &thing, &what, now);
+        }
+        self.send(now, wishes);
+    }
+
+    fn call(&mut self, action: u8, input: Json, now: u64, wishes: &mut Vec<Wish>) {
         let thing = self.card(self.at);
-        wishes.push(Wish::Act(Act {
+        let act = Act {
             plugin: thing.plugin.to_string(),
             thing: thing.id.to_string(),
             action: Do::Call {
                 action: thing.action(action).name.to_string(),
                 input,
             },
-        }));
+        };
+        self.ask(act, now, wishes);
     }
 
     fn range_of(&self, prop: u8) -> Range {
@@ -1463,13 +1508,13 @@ impl State {
                     .or(pause)
                     .or(start);
                     if let Some(action) = action.filter(|_| look.go) {
-                        self.call(action, Json::Null, wishes);
+                        self.call(action, Json::Null, now, wishes);
                         done(self);
                     }
                 }
             }
             Facet::Do { action } => {
-                self.call(action, Json::Null, wishes);
+                self.call(action, Json::Null, now, wishes);
                 done(self);
             }
             Facet::Choose { action } => {
@@ -1481,7 +1526,7 @@ impl State {
                         } => json!({ field.to_string(): value }),
                         _ => value,
                     };
-                    self.call(action, input, wishes);
+                    self.call(action, input, now, wishes);
                     done(self);
                 }
             }
@@ -1518,6 +1563,7 @@ impl State {
                     wishes.push(Wish::Forget);
                     self.things.clear();
                     self.holds.clear();
+                    self.outbox.clear();
                     self.at = 0;
                     self.screen = Screen::Connecting;
                 } else {
@@ -1539,7 +1585,7 @@ impl State {
     fn paint(&self, pen: &mut Pen) {
         let words = &self.words;
         match &self.screen {
-            Screen::Connecting => pen.say(Icon::Off, words.t("Connecting"), "", Colour::SOFT),
+            Screen::Connecting => pen.say(Icon::Router, words.t("Connecting"), "", Colour::SOFT),
             Screen::Scanning => {
                 pen.say(Icon::Router, words.t("Looking for Wi-Fi"), "", Colour::SOFT)
             }
@@ -1574,6 +1620,12 @@ impl State {
             Screen::Joining(name) => {
                 pen.say(Icon::Router, words.t("Connecting"), name, Colour::SOFT)
             }
+            Screen::Searching => pen.say(
+                Icon::Router,
+                words.t("Looking for Open Home"),
+                "",
+                Colour::SOFT,
+            ),
             Screen::Homes { list, selected } => {
                 let rows: Vec<_> = list
                     .iter()

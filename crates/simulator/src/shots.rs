@@ -52,7 +52,7 @@ mod tests {
         let count = write_all(&dir, 2).expect("written");
         assert!(count >= 20);
         let bytes = std::fs::read(dir.join("room.png")).expect("room");
-        let decoder = png::Decoder::new(bytes.as_slice());
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         let reader = decoder.read_info().expect("png");
         assert_eq!((reader.info().width, reader.info().height), (480, 270));
         std::fs::remove_dir_all(dir).expect("clean");

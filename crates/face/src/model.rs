@@ -12,6 +12,9 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use crate::facet::{self, Facet};
 use crate::icons::Icon;
 
+const WIND: [&str; 4] = ["km/h", "m/s", "mph", "kn"];
+const TRAFFIC: [&str; 8] = ["b/s", "kb/s", "Mb/s", "Gb/s", "B/s", "kB/s", "MB/s", "GB/s"];
+
 /// The most that is kept of one thing, and the rule for everything over it: it is left out. A text
 /// is cut to `MAX_TEXT` bytes. A name or a value that a request must repeat exactly, and is longer
 /// than that, is left out, or the thing is not read when it is the id of the thing.
@@ -225,6 +228,24 @@ impl Unit {
 
     pub fn is_temperature(&self) -> bool {
         matches!(self, Self::Celsius | Self::Fahrenheit)
+    }
+}
+
+/// The icon that fits what a thing measures, for one that does not say what it is: a sky or a
+/// temperature with wind is the weather, and data in a second goes through a router.
+fn icon_of(props: &[Prop]) -> Option<Icon> {
+    let measures = |units: &[&str]| {
+        props
+            .iter()
+            .any(|p| matches!(&p.unit, Unit::Other(unit) if units.contains(&&**unit)))
+    };
+    let is_warm = props.iter().any(|p| p.unit.is_temperature());
+    if props.iter().any(|p| p.means == Means::Sky) || is_warm && measures(&WIND) {
+        Some(Icon::Weather)
+    } else if is_warm {
+        Some(Icon::Thermometer)
+    } else {
+        measures(&TRAFFIC).then_some(Icon::Router)
     }
 }
 
@@ -1229,13 +1250,11 @@ impl Told {
             .is
             .iter()
             .find_map(|kind| Icon::of_kind(kind))
-            .or_else(|| {
-                props
-                    .iter()
-                    .any(|p| p.means == Means::Sky)
-                    .then_some(Icon::Weather)
-            })
-            .unwrap_or(Icon::Thing);
+            .or_else(|| icon_of(&props))
+            .unwrap_or(match thing.is.iter().any(|kind| *kind == "sensor") {
+                true => Icon::Gauge,
+                false => Icon::Thing,
+            });
         let mut built = Thing {
             plugin: pool.text(&plugin),
             id: thing.id.into(),
@@ -1313,6 +1332,31 @@ mod tests {
 
     fn read<T: serde::de::DeserializeOwned>(json: &str) -> T {
         serde_json::from_str(json).expect("it reads")
+    }
+
+    #[test]
+    fn a_thing_that_only_measures_gets_the_icon_of_what_it_measures() {
+        let icon = |is: &str, units: &[&str]| {
+            let properties: BTreeMap<_, _> = units
+                .iter()
+                .enumerate()
+                .map(|(at, unit)| {
+                    let property = serde_json::json!({ "type": "number", "unit": unit });
+                    (format!("p{at}"), property)
+                })
+                .collect();
+            let text = serde_json::json!({
+                "plugin": "p", "level": "view",
+                "thing": { "id": "t", "title": "T", "is": [is], "properties": properties, "values": {} },
+            });
+            Thing::parse(&text.to_string()).expect("a thing").icon
+        };
+        assert_eq!(icon("sensor", &["°C", "%", "hPa", "km/h"]), Icon::Weather);
+        assert_eq!(icon("sensor", &["°C", "%"]), Icon::Thermometer);
+        assert_eq!(icon("sensor", &["Mb/s", "Mb/s", "GB", "%"]), Icon::Router);
+        assert_eq!(icon("sensor", &["ppm"]), Icon::Gauge);
+        assert_eq!(icon("koi-pond", &["ppm"]), Icon::Thing);
+        assert_eq!(icon("switch", &["°C"]), Icon::Plug);
     }
 
     #[test]

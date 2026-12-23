@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::BufReader;
 use std::path::PathBuf;
 
 use open_cardputer_face::demo;
@@ -16,8 +17,10 @@ fn load(name: &str) -> Vec<u8> {
             path.display()
         )
     });
-    let mut reader = png::Decoder::new(file).read_info().expect("a png");
-    let mut data = vec![0; reader.output_buffer_size()];
+    let mut reader = png::Decoder::new(BufReader::new(file))
+        .read_info()
+        .expect("a png");
+    let mut data = vec![0; reader.output_buffer_size().expect("a size")];
     let info = reader.next_frame(&mut data).expect("a frame");
     assert_eq!(
         (info.width as usize, info.height as usize),

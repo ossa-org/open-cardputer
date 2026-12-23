@@ -80,7 +80,7 @@ impl DeviceKey {
 
     /// The public key as 66 digits of hex.
     pub fn public(&self) -> String {
-        hex(self.0.verifying_key().to_encoded_point(true).as_bytes())
+        hex(self.0.verifying_key().to_sec1_point(true).as_bytes())
     }
 
     /// A deterministic signature (RFC 6979) of the text, as 128 digits of hex.

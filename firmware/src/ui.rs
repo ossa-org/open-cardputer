@@ -234,6 +234,7 @@ pub fn run(
                 if woken {
                     keyboard.cancel();
                 } else if let Some(key) = key {
+                    hands.backend.warm(now);
                     wishes.extend(face.press(key, now));
                 }
             }

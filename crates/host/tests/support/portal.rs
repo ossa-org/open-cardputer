@@ -41,7 +41,7 @@ pub fn leaf() -> Leaf {
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned(), "localhost".to_owned()])
             .expect("a certificate");
     let der = made.cert.der().clone();
-    let private = PrivateKeyDer::try_from(made.key_pair.serialize_der()).expect("a key");
+    let private = PrivateKeyDer::try_from(made.signing_key.serialize_der()).expect("a key");
     let signer = any_supported_type(&private).expect("a signing key");
     Leaf {
         hash: Sha256::digest(der.as_ref()).into(),

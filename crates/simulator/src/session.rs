@@ -77,6 +77,7 @@ impl Session {
     }
 
     pub fn press(&mut self, key: Key) {
+        self.home.warm(self.now());
         let wishes = self.face.press(key, self.now());
         self.pass(wishes);
     }
