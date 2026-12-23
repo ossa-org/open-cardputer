@@ -15,7 +15,7 @@ A remote for [Open Home](https://github.com/ossa-org/open-home), on the M5Stack 
 </div>
 
 > [!NOTE]
-> The program for the device is here and talks to a real Open Home, and it is not tried on a device yet. Every screen and every key also works in a simulator on your computer.
+> There is no release yet, so you build the image yourself. It has run on a Cardputer with a test portal: it paired, changed a lamp and came back after restarts. Nobody has tried a Cardputer ADV or a home with many things yet, and a [report](https://github.com/ossa-org/open-cardputer/issues/new?template=device.yml) helps. It needs Open Home 0.2.0 or newer.
 
 ## Why
 
@@ -97,32 +97,35 @@ Later updates are `scripts/flash.sh`, which keeps the Wi-Fi and the pairing.
 To pair it with your Open Home:
 
 1. Join your Wi-Fi on the device: choose the network and type the password.
-2. The device finds the portals on the network. Choose yours, or type its address when none is found.
+2. The device finds the portals on the network. Choose yours. When none is found, press OK and type its address, with the port when it is not 8443, such as `192.168.1.20:9443`.
 3. The device shows a short code. In Open Home, go to You, Devices, press Add device within 5 minutes, and type the code with your password.
 4. The things of your home appear. Walk through them with ↑ and ↓.
 
 To make the device forget the home, choose Disconnect on its last card. The Wi-Fi stays. `scripts/build.sh --demo` makes an image with a made-up home instead, to try the keys without a portal.
 
-The Wi-Fi password, and later the keys of the home, are stored on the device without encryption. Whoever holds the device can read them over USB. If you lose it, remove it in Open Home and change the Wi-Fi password. Before you give it away, erase its flash. [firmware/README.md](firmware/README.md#storage) says how.
+The Wi-Fi password and the key of the device are stored on it without encryption, and [this is why](docs/decisions/unencrypted-flash.md). Whoever holds the device can read them over USB. If you lose it, remove it in Open Home and change the Wi-Fi password. Before you give it away, erase its flash. [firmware/README.md](firmware/README.md#storage) says how.
 
 ## Contributing
 
-Contributions are welcome, also from people without a Cardputer. This draws every screen again into `docs/screens`, where the tests compare them:
+Contributions are welcome, also from people without a Cardputer. This opens the screen in a window, with a made-up home:
 
 ```bash
-cargo run -p open-cardputer-simulator -- shots
+cargo run -p open-cardputer-simulator
 ```
-
-The checks to run before a pull request are in [AGENTS.md](AGENTS.md#commands). A change of the firmware also runs `scripts/build.sh --check` and `scripts/build.sh`, and `scripts/build.sh --probe` with `scripts/check-no-probe.sh`, in Docker.
 
 | Document | What it is for |
 | --- | --- |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to report, change and review something |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | The parts, how they talk, and the memory they take |
 | [AGENTS.md](AGENTS.md) | Rules for people and agents changing the repo |
 | [firmware/README.md](firmware/README.md) | Back up, build and flash the device, and the test build |
 | [docs/hardware.md](docs/hardware.md) | The pins and chips, each with its source and how sure it is |
 | [docs/design/mockup.html](docs/design/mockup.html) | The look, as a page that you can click |
 | [docs/screens/](docs/screens) | A picture of every screen |
+| [docs/decisions/](docs/decisions/README.md) | Decisions that are hard to reverse |
+| [MAINTAINERS.md](MAINTAINERS.md) | Who looks after what, and how decisions are made |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | How people treat each other here |
 
 ## Related projects
 
@@ -132,6 +135,7 @@ The checks to run before a pull request are in [AGENTS.md](AGENTS.md#commands). 
 | [Open Home SDK](https://github.com/ossa-org/open-home-sdk) | What a plugin is built with |
 | [Open Robot](https://github.com/ossa-org/open-robot) | Roomba and Braava robots, as a desktop app and as a plugin |
 | [Open Hue](https://github.com/ossa-org/open-hue) | Philips Hue lights, through the bridge at home |
+| [Open Klarta](https://github.com/ossa-org/open-klarta) | Klarta humidifiers, not ready yet |
 | [Open Weather](https://github.com/ossa-org/open-weather) | The weather and the air outside |
 | [Open MikroTik](https://github.com/ossa-org/open-mikrotik) | The metrics of a MikroTik router |
 
@@ -146,7 +150,9 @@ Licensed under either of
 
 at your option. SPDX: `MIT OR Apache-2.0`.
 
-The font Inter is under the SIL Open Font License, in [crates/face/fonts/OFL.txt](crates/face/fonts/OFL.txt).
+The font Inter is under the SIL Open Font License, in [crates/face/fonts/OFL.txt](crates/face/fonts/OFL.txt). Most icons are from [Lucide](https://lucide.dev), under the licences in [crates/face/LICENSE-ICONS.txt](crates/face/LICENSE-ICONS.txt).
+
+The parts that the image for the device is built from keep their own licences. [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) lists them with their texts.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 

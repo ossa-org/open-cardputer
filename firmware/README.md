@@ -2,7 +2,7 @@
 
 The program of the Cardputer and the Cardputer ADV; it finds out by itself which one it runs on. It puts `crates/face` on the screen, reads the keyboard, joins Wi-Fi and has a TLS connection that tells the SHA-256 of the certificate it spoke with. The logic that needs no hardware is in `crates/board` and is tested on a computer. This folder is only the glue to the chip, and it is built in Docker, so nothing is installed on the computer.
 
-The screen shows the real home: the Wi-Fi flow (scan, pick a network, type the password on the device) is followed by finding a portal, pairing with a short code and the things of the home. It is not tried on a device yet.
+The screen shows the real home: the Wi-Fi flow (scan, pick a network, type the password on the device) is followed by finding a portal, pairing with a short code and the things of the home. What was seen on a device is in [docs/hardware.md](../docs/hardware.md#seen-on-a-device).
 
 ## Before the first flash
 
@@ -83,7 +83,7 @@ Random bytes for a key or a nonce are drawn only through the gate of `raw::fill_
 
 ## Storage
 
-The Wi-Fi password, the key of the device and what it knows of the home (its name, its address and the fingerprint of its certificate) are kept in NVS, which is **not encrypted**, and neither is the flash. Whoever holds the device can read them over USB with a cable and `esptool`. Flash encryption in development mode would not stop that either: only release mode together with Secure Boot would, and it cannot be undone, so this firmware does not use it.
+The Wi-Fi password, the key of the device and what it knows of the home (its name, its address and the fingerprint of its certificate) are kept in NVS, which is **not encrypted**, and neither is the flash. Whoever holds the device can read them over USB with a cable and `esptool`. Flash encryption in development mode would not stop that either: only release mode together with Secure Boot would, and it cannot be undone, so this firmware does not use it. The decision is in [docs/decisions/unencrypted-flash.md](../docs/decisions/unencrypted-flash.md).
 
 - A lost device: remove it in Open Home, and change the password of the Wi-Fi.
 - Before you give a device away or sell it: erase all of its flash, with the device in download mode, `esptool.py --chip esp32s3 --port PORT erase_flash` (or `uvx --from esptool esptool --chip esp32s3 --port PORT erase_flash`). Then the factory backup or a new first flash is needed to use it again.

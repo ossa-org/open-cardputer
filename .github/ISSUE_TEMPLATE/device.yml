@@ -1,0 +1,46 @@
+name: Device report
+description: What works on your Cardputer, also when everything does
+body:
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      description: The label by the microphone tells them apart. DataG46 ClkG43 is a Cardputer. Nobody has reported an ADV yet.
+      options:
+        - Cardputer
+        - Cardputer ADV
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Open Cardputer
+      description: A version or a commit.
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      options:
+        - label: It starts, and the picture is straight and not moved
+        - label: Colors look right
+        - label: Every key gives the right letter
+        - label: The arrows, OK, Tab and Esc
+        - label: Joining the Wi-Fi
+        - label: The portal is found
+        - label: Pairing
+        - label: Things show and can be changed
+        - label: It comes back by itself after a restart
+        - label: The battery percent looks right
+  - type: textarea
+    id: notes
+    attributes:
+      label: What does not, or looks odd
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I removed the name of my Wi-Fi, passwords, codes, addresses and the names of people.
+          required: true

@@ -1,0 +1,42 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw. A photo of the screen helps.
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Where
+      options:
+        - Cardputer
+        - Cardputer ADV
+        - Simulator
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Open Home and Open Cardputer
+      description: For Open Cardputer a version or a commit.
+      placeholder: Open Home 0.2.0, Open Cardputer c8e2a14
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: What the device writes over USB, if you read it.
+      render: text
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I removed the name of my Wi-Fi, passwords, codes, addresses and the names of people.
+          required: true

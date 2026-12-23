@@ -15,7 +15,7 @@ Nested `AGENTS.md` files hold area rules and the closest one wins. This repo has
 | `docs` | The mockup, the pictures of the screens, decisions | HTML, PNG | | |
 | `crates/board` | What the firmware needs that has no hardware in it: pins, keys, backlight, battery, Wi-Fi retry, the order of Wi-Fi events, the gate of the random bytes, TLS error mapping, the probe frame | Rust | | |
 | `firmware` | The program for the device: panel, keys, Wi-Fi, TLS, and the two threads of the client of Open Home. Stays outside the workspace and builds in Docker | Rust | | secrets |
-| `scripts` | Build, flash, the probe and its checks | Bash, Python | | |
+| `scripts` | Build, flash, the probe and its checks, the list of licences | Bash, Python | | |
 
 ## Commands
 
@@ -36,13 +36,16 @@ scripts/build.sh --check
 scripts/check-no-probe.sh
 python3 -I scripts/test_probe.py
 python3 -I scripts/test_flash.py
+python3 -I scripts/licenses.py --check
 ```
+
+A tag `v*` on `main` that names the version in both `Cargo.toml` files publishes a release with the image. The steps are in [MAINTAINERS.md](MAINTAINERS.md#releases).
 
 `shots` writes a picture of every screen into `docs/screens`. A test compares the face with them, so look at the new pictures when a screen changes, and keep them in the same change.
 
 ## Rules
 
-**Know no plugin.** No name, type or branch for a kind of thing or a plugin. The screen follows the meanings and the schemas that the SDK defines.
+**Know no plugin.** No name, type or branch for a kind of thing or a plugin. The screen follows the meanings and the schemas that the SDK defines. [Screens from meanings](docs/decisions/screens-from-meanings.md).
 
 **Keep the face pure.** `crates/face` has no network, no threads and no clock. Time comes in as a parameter, and what the face wants done leaves as a wish for the runtime.
 
@@ -64,13 +67,15 @@ python3 -I scripts/test_flash.py
 
 **Translate every word.** Words of the interface are in `crates/face/i18n`, with the English text as the key. A new one is added to every file, and a test finds what is missing.
 
+**Name every part of the image.** After a dependency changes, `python3 -I scripts/licenses.py` writes `THIRD-PARTY-LICENSES.txt` again. A part that does not come through Cargo is added to the list in that script.
+
 **Do not comment code.** Documentation comments on functions, types and modules are fine. Fields, variants and lines inside a body get none.
 
-**Test what broke.** A fix comes with a test that fails without it. Coverage of the workspace holds at 92% of lines.
+**Test what broke.** A fix comes with a test that fails without it. Coverage of the workspace holds at 93% of lines.
 
 **Keep `unsafe` in one place.** Only `firmware/src/raw.rs` may hold `unsafe`, and its documentation says why. The firmware keeps `libc` at 0.2.191 and `rustix` at 1.1.6 until `esp-idf-sys` builds with a newer one.
 
-**Never flash from a script that runs by itself.** An update goes over USB, started by a person with `scripts/flash.sh`. Nothing here burns an eFuse, and `flash.sh` refuses an image that uses flash encryption.
+**Never flash from a script that runs by itself.** An update goes over USB, started by a person with `scripts/flash.sh`. Nothing here burns an eFuse, and `flash.sh` refuses an image that uses flash encryption. [Unencrypted flash](docs/decisions/unencrypted-flash.md).
 
 **Keep secrets out of the probe.** The test build never sends a key, a token or a Wi-Fi password, and the normal image must not hold the probe (`scripts/check-no-probe.sh`).
 

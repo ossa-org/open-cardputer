@@ -1,0 +1,15 @@
+name: Idea
+description: Something the remote could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to get done
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: It has to work without an account, a cloud or the name of a plugin in the code. A new screen starts with a drawing of 240 by 135 pixels.
