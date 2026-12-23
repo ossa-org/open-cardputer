@@ -21,6 +21,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 open-cardputer-face = { workspace = true, features = ["demo"] }
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 stats_alloc = "0.1"
 serde.workspace = true
