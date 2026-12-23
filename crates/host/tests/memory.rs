@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use open_cardputer_home::ports::Dial;
+
 use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 
 use open_cardputer_face::demo;
@@ -24,29 +26,42 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn held() -> usize {
     let stats = GLOBAL.stats();
-    (stats.bytes_allocated as isize + stats.bytes_reallocated - stats.bytes_deallocated as isize)
-        .max(0) as usize
+    stats
+        .bytes_allocated
+        .saturating_sub(stats.bytes_deallocated)
 }
 
-/// Polls the heap while `run` goes, and gives the highest value it saw.
-fn sampled_peak(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<usize> {
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// Polls the heap and keeps the highest value seen since the last reset of `PEAK`.
+fn sample(stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let mut peak = 0;
         while !stop.load(Ordering::SeqCst) {
-            peak = peak.max(held());
-            std::thread::sleep(Duration::from_micros(50));
+            PEAK.fetch_max(held(), Ordering::SeqCst);
+            std::thread::sleep(Duration::from_micros(20));
         }
-        peak.max(held())
     })
 }
 
 /// The stacks of the firmware, in a build that has no debug frames. A debug build needs more.
 fn config() -> Config {
-    if cfg!(debug_assertions) {
+    let mut config = if cfg!(debug_assertions) {
         support::rig::roomy()
     } else {
         Config::default()
+    };
+    if let Some(sizes) = std::env::var("CARDPUTER_STACKS").ok().and_then(|text| {
+        let list: Vec<usize> = text
+            .split(',')
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        <[usize; 3]>::try_from(list).ok()
+    }) {
+        config.search_stack = sizes[0];
+        config.requests_stack = sizes[1];
+        config.stream_stack = sizes[2];
     }
+    config
 }
 
 fn hue_like(count: usize) -> Vec<String> {
@@ -80,6 +95,7 @@ fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
         leaf(),
         open_cardputer_home::crypto::DeviceKey::from_bytes(&[0x22; 32]).expect("key"),
     );
+    state.lock().expect("state").record = false;
     let framed = support::portal::framed(std::slice::from_ref(&event), 1024);
     let _ = &event;
     let dial = FakeDial {
@@ -94,34 +110,67 @@ fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
     let alone = {
         let base = held();
         let mut face = open_cardputer_face::Face::new(open_cardputer_face::Settings::default());
-        let things: Vec<open_cardputer_face::Thing> = texts
-            .iter()
-            .map(|text| face.read(text).expect("a thing"))
-            .collect();
-        face.hear(open_cardputer_face::News::Things(things), 0);
+        face.hear(open_cardputer_face::News::ListBegin, 0);
+        for text in &texts {
+            let thing = face.read(text).expect("a thing");
+            face.hear(open_cardputer_face::News::ListItem(thing), 0);
+        }
+        face.hear(open_cardputer_face::News::ListEnd, 0);
         let size = held().saturating_sub(base);
         drop(face);
         size
     };
+    let dial = Arc::new(dial);
     let before = held();
     let stop = Arc::new(AtomicBool::new(false));
-    let sampler = sampled_peak(Arc::clone(&stop));
-    let mut rig = Rig::with_dial(store, Arc::new(dial), None, 10, config());
+    let sampler = sample(Arc::clone(&stop));
+    PEAK.store(before, Ordering::SeqCst);
+    let mut rig = Rig::with_dial(
+        store,
+        Arc::clone(&dial) as Arc<dyn Dial>,
+        None,
+        10,
+        config(),
+    );
+    rig.for_a_while(100);
     rig.online();
     rig.until("the things", 60, |rig| {
         rig.screen() == "home" && rig.face.things().len() == 100
     });
-    rig.for_a_while(200);
-    stop.store(true, Ordering::SeqCst);
-    let peak = sampler.join().expect("sampler").saturating_sub(before);
-    let kept = held().saturating_sub(before);
-    eprintln!("MEMORY peak {peak} steady {kept}");
-    let footprint = rig.face.footprint();
-    eprintln!("MEMORY face things {} alone {alone}", footprint.things);
-    let client = peak.saturating_sub(alone);
-    eprintln!("MEMORY client above the face {client}");
-    assert!(
-        client < 150_000,
-        "peak {peak}, the face alone {alone}: the client peaked at {client}"
+    rig.for_a_while(400);
+    let first_peak = PEAK.load(Ordering::SeqCst).saturating_sub(before + alone);
+    let first_rest = held().saturating_sub(before + alone);
+    let connected = held();
+    rig.home.offline();
+    rig.for_a_while(500);
+    eprintln!(
+        "MEMORY connections hold {}",
+        connected as isize - held() as isize
     );
+    rig.online();
+    rig.until("home again", 60, |rig| rig.screen() == "home");
+    rig.for_a_while(400);
+    let base = held();
+    PEAK.store(base, Ordering::SeqCst);
+    let opened = dial.count.load(Ordering::SeqCst);
+    rig.home.offline();
+    rig.for_a_while(300);
+    rig.online();
+    rig.until("a second list", 60, |_| {
+        dial.count.load(Ordering::SeqCst) > opened
+    });
+    rig.for_a_while(600);
+    assert_eq!(rig.screen(), "home");
+    assert_eq!(rig.face.things().len(), 100);
+    let again_peak = PEAK.load(Ordering::SeqCst).saturating_sub(base);
+    let again_rest = held().saturating_sub(base);
+    stop.store(true, Ordering::SeqCst);
+    sampler.join().expect("sampler");
+    eprintln!("MEMORY face alone {alone}");
+    eprintln!("MEMORY first list: peak {first_peak} rest {first_rest}");
+    eprintln!("MEMORY reconnect: peak {again_peak} drift {again_rest}");
+    assert!(first_rest < 12_000, "at rest the client holds {first_rest}");
+    assert!(first_peak < 40_000, "the first list peaks at {first_peak}");
+    assert!(again_peak < 40_000, "a reconnect peaks at {again_peak}");
+    assert!(again_rest < 2_000, "a reconnect leaves {again_rest}");
 }

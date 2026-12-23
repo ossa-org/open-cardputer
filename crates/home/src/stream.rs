@@ -1,7 +1,7 @@
 //! The thread of the stream: one connection that follows `/api/changes` and tells the face side
 //! what it reads. It has the second of the two connections of the client.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 use open_cardputer_face::Told;
@@ -41,7 +41,7 @@ pub(crate) struct Ended {
 pub struct Stream {
     env: Env,
     follows: Receiver<Follow>,
-    report: Sender<Inbox>,
+    report: SyncSender<Inbox>,
     told: SyncSender<Heard>,
 }
 
@@ -84,7 +84,7 @@ impl Stream {
     pub(crate) fn new(
         env: Env,
         follows: Receiver<Follow>,
-        report: Sender<Inbox>,
+        report: SyncSender<Inbox>,
         told: SyncSender<Heard>,
     ) -> Self {
         Self {

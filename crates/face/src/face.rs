@@ -78,6 +78,10 @@ pub enum News {
     Unpaired,
     Stranger,
     Things(Vec<Thing>),
+    ListBegin,
+    ListItem(Thing),
+    ListEnd,
+    ListAbort,
     Thing(Thing),
     Gone {
         plugin: String,
@@ -241,6 +245,9 @@ enum Notice {
     Refused,
 }
 
+/// Which thing the person was on, and whether it was the card of the device, when a list began.
+type Anchor = (Option<(Rc<str>, Box<str>)>, bool);
+
 #[derive(Debug)]
 struct Hold {
     plugin: Rc<str>,
@@ -274,6 +281,7 @@ struct State {
     palette: bool,
     notice: Option<(Notice, u64)>,
     holds: Vec<Hold>,
+    anchor: Option<Anchor>,
     dirty: bool,
 }
 
@@ -382,6 +390,7 @@ impl Face {
             palette: false,
             notice: None,
             holds: Vec::new(),
+            anchor: None,
             dirty: true,
         };
         Self {
@@ -601,13 +610,17 @@ impl State {
             .map(|t| (t.plugin.clone(), t.id.clone()))
     }
 
-    fn reposition(&mut self, key: Option<(Rc<str>, Box<str>)>, was_device: bool) {
-        self.at = if was_device {
+    fn place(&self, key: Option<(Rc<str>, Box<str>)>, was_device: bool) -> usize {
+        if was_device {
             self.things.len()
         } else {
             key.and_then(|(plugin, id)| self.things.iter().position(|t| t.same(&plugin, &id)))
                 .unwrap_or(self.at.min(self.things.len()))
-        };
+        }
+    }
+
+    fn reposition(&mut self, key: Option<(Rc<str>, Box<str>)>, was_device: bool) {
+        self.at = self.place(key, was_device);
         self.glide = None;
         self.fill = None;
         self.dirty = true;
@@ -619,8 +632,13 @@ impl State {
         self.things.sort_by_cached_key(|t| rank(t, words));
     }
 
-    fn upsert(&mut self, mut new: Thing, now: u64) {
+    fn upsert(&mut self, new: Thing, now: u64) {
         let (key, device) = (self.key_of(), self.on_device());
+        self.insert(new, now);
+        self.reposition(key, device);
+    }
+
+    fn insert(&mut self, mut new: Thing, now: u64) {
         if let Some(found) = self
             .things
             .iter()
@@ -635,7 +653,6 @@ impl State {
             .things
             .partition_point(|t| rank(t, &self.words) < wanted);
         self.things.insert(at, new);
-        self.reposition(key, device);
     }
 
     fn hear(&mut self, news: News, now: u64, wishes: &mut Vec<Wish>) {
@@ -743,6 +760,38 @@ impl State {
                 self.screen = Screen::Home;
                 self.lost = false;
                 self.reposition(key, device);
+            }
+            News::ListBegin => {
+                self.things.iter_mut().for_each(|thing| thing.fresh = false);
+                self.anchor = Some((self.key_of(), self.on_device()));
+            }
+            News::ListItem(mut thing) => {
+                self.pool.share(&mut thing);
+                thing.fresh = true;
+                self.insert(thing, now);
+                if let Some((key, device)) = self.anchor.clone() {
+                    self.at = self.place(key, device);
+                }
+            }
+            News::ListEnd => {
+                let (key, device) = self
+                    .anchor
+                    .take()
+                    .unwrap_or_else(|| (self.key_of(), self.on_device()));
+                self.things.retain(|thing| thing.fresh);
+                self.things.shrink_to_fit();
+                let things = &self.things;
+                self.holds
+                    .retain(|h| things.iter().any(|t| t.same(&h.plugin, &h.thing)));
+                self.pool.prune();
+                self.arrange();
+                self.screen = Screen::Home;
+                self.lost = false;
+                self.reposition(key, device);
+            }
+            News::ListAbort => {
+                self.anchor = None;
+                self.pool.prune();
             }
             News::Thing(mut thing) => {
                 self.pool.share(&mut thing);

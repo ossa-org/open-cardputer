@@ -3,20 +3,21 @@
 
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 use open_cardputer_face::{Act, Do};
 
 use crate::crypto::{self, DeviceKey, HomeKey, hex};
 use crate::find;
-use crate::link::{Admitted, Begun, Env, Link, Target, Trouble};
+use crate::link::{Admitted, Env, Link, Nonce, Target, Trouble};
 use crate::ports::{Ports, Slot};
 use crate::runtime::{Command, Heard, Inbox};
 use crate::stream::{Ended, Follow, Why};
 use crate::words;
 
 const PAUSE: u64 = 2000;
+const IDLE: u64 = 5000;
 const SEARCH_AGAIN: u64 = 10_000;
 const FIRST: u64 = 1000;
 const LONGEST: u64 = 30_000;
@@ -71,9 +72,8 @@ struct Session {
 
 struct Pairing {
     target: Target,
-    nonce: String,
     link: Option<Link>,
-    begun: Option<Begun>,
+    home: Option<HomeKey>,
     pass: Option<String>,
     since: u64,
     failures: u32,
@@ -85,7 +85,6 @@ enum Mode {
     Pairing(Box<Pairing>),
     Connecting,
     Connected,
-    Stranger,
 }
 
 /// The thread of requests. Run it on a thread of its own with [`Requests::run`].
@@ -93,7 +92,7 @@ pub struct Requests {
     env: Env,
     inbox: Receiver<Inbox>,
     told: SyncSender<Heard>,
-    follow: Sender<Follow>,
+    follow: SyncSender<Follow>,
     key: Option<DeviceKey>,
     kept: Option<(HomeKey, Target)>,
     online: Option<Ipv4Addr>,
@@ -104,6 +103,8 @@ pub struct Requests {
     backoff: Backoff,
     failures: u32,
     lost: bool,
+    strange: bool,
+    used: u64,
     shown: Option<Vec<(String, String)>>,
 }
 
@@ -118,7 +119,7 @@ impl Requests {
         env: Env,
         inbox: Receiver<Inbox>,
         told: SyncSender<Heard>,
-        follow: Sender<Follow>,
+        follow: SyncSender<Follow>,
     ) -> Self {
         Self {
             env,
@@ -135,6 +136,8 @@ impl Requests {
             backoff: Backoff { next: FIRST },
             failures: 0,
             lost: false,
+            strange: false,
+            used: 0,
             shown: None,
         }
     }
@@ -180,6 +183,18 @@ impl Requests {
                 self.due = None;
                 self.tick();
             }
+            self.rest();
+        }
+    }
+
+    /// Lets the connection of requests go after a few seconds without a request, so its TLS is free
+    /// at rest. The next request opens a new one, and that one is checked like every new one.
+    fn rest(&mut self) {
+        if self.link.is_some()
+            && matches!(self.mode, Mode::Connected)
+            && self.now().saturating_sub(self.used) >= IDLE
+        {
+            self.link = None;
         }
     }
 
@@ -210,9 +225,8 @@ impl Requests {
                     self.link = None;
                     self.mode = Mode::Pairing(Box::new(Pairing {
                         target,
-                        nonce: self.env.nonce(),
                         link: None,
-                        begun: None,
+                        home: None,
                         pass: None,
                         since: self.now(),
                         failures: 0,
@@ -259,7 +273,7 @@ impl Requests {
             Mode::Pairing(_) => self.pair(),
             Mode::Connecting => self.connect(),
             Mode::Connected => self.renew(),
-            Mode::Idle | Mode::Stranger => {}
+            Mode::Idle => {}
         }
     }
 
@@ -302,7 +316,7 @@ impl Requests {
         let Mode::Pairing(mut pairing) = std::mem::replace(&mut self.mode, Mode::Idle) else {
             return;
         };
-        let outcome = if pairing.begun.is_none() {
+        let outcome = if pairing.home.is_none() {
             self.pair_begin(&mut pairing)
         } else {
             self.pair_poll(&mut pairing)
@@ -324,13 +338,12 @@ impl Requests {
                     self.begin();
                 } else {
                     pairing.link = None;
-                    pairing.begun = None;
+                    pairing.home = None;
                     pairing.pass = None;
                     self.mode = Mode::Pairing(pairing);
                     self.later(PAUSE);
                 }
             }
-            Next::Stranger => self.stranger(),
             Next::Stopped => {}
         }
     }
@@ -351,29 +364,23 @@ impl Requests {
             pairing.link = None;
             return Next::Again(0);
         }
-        let begun = match link.begin(&key, &pairing.nonce) {
+        let begun = match link.begin(&key, Nonce::draw(&self.env)) {
             Ok(begun) => begun,
             Err(Trouble::Nobody | Trouble::Crowded) => return Next::Again(PAUSE),
             Err(Trouble::Net(crate::http::Fail::Stopped)) => return Next::Stopped,
             Err(_) => return Next::Failed,
         };
-        match link.join(&key, &pairing.nonce, &name, &begun) {
-            Ok(()) => {}
+        let joined = match link.join(&key, &name, begun) {
+            Ok(joined) => joined,
             Err(Trouble::Nobody | Trouble::Crowded | Trouble::TooSlow) => {
                 pairing.link = None;
                 return Next::Again(PAUSE);
             }
             Err(Trouble::Net(crate::http::Fail::Stopped)) => return Next::Stopped,
             Err(_) => return Next::Failed,
-        }
-        let code = crypto::code(
-            &key.public(),
-            begun.home.text(),
-            &pairing.nonce,
-            &begun.nonce,
-        );
-        self.tell(Heard::Code(code));
-        pairing.begun = Some(begun);
+        };
+        self.tell(Heard::Code(joined.code));
+        pairing.home = Some(joined.home);
         pairing.pass = None;
         pairing.since = self.now();
         Next::Again(PAUSE)
@@ -381,14 +388,13 @@ impl Requests {
 
     fn pair_poll(&mut self, pairing: &mut Pairing) -> Next {
         if self.now().saturating_sub(pairing.since) > WINDOW {
-            pairing.begun = None;
+            pairing.home = None;
             pairing.pass = None;
             pairing.link = None;
-            pairing.nonce = self.env.nonce();
             return Next::Again(0);
         }
         let key = self.key();
-        let Some(begun) = pairing.begun.as_ref() else {
+        let Some(home) = pairing.home.clone() else {
             return Next::Failed;
         };
         if pairing.link.is_none() {
@@ -406,9 +412,8 @@ impl Requests {
             return Next::Again(0);
         }
         if pairing.pass.is_none() {
-            match link.hello(&self.env, Some(&begun.home)) {
+            match link.hello(&self.env, Some(&home)) {
                 Ok(hello) => pairing.pass = Some(hello.pass),
-                Err(Trouble::Stranger) => return Next::Stranger,
                 Err(Trouble::Net(crate::http::Fail::Stopped)) => return Next::Stopped,
                 Err(_) => {
                     pairing.link = None;
@@ -419,8 +424,8 @@ impl Requests {
         let Some(pass) = pairing.pass.clone() else {
             return Next::Again(PAUSE);
         };
-        match link.session(&self.env, &key, &begun.home, &pass) {
-            Ok(admitted) => Next::Paired(admitted, begun.home.clone()),
+        match link.session(&self.env, &key, &home, &pass) {
+            Ok(admitted) => Next::Paired(admitted, home),
             Err(Trouble::NotPaired) => Next::Again(PAUSE),
             Err(Trouble::TooSlow) => {
                 pairing.pass = None;
@@ -452,6 +457,8 @@ impl Requests {
     }
 
     fn admitted(&mut self, admitted: Admitted) {
+        self.strange = false;
+        self.used = self.now();
         let Admitted {
             token,
             seconds,
@@ -489,6 +496,7 @@ impl Requests {
         if self.link.as_ref().is_none_or(|link| !link.reusable()) {
             self.link = Some(self.env.open(&target)?);
         }
+        self.used = self.now();
         Ok(())
     }
 
@@ -518,7 +526,7 @@ impl Requests {
             Err(_) => {
                 self.link = None;
                 self.failures += 1;
-                if !self.lost {
+                if !self.lost && !self.strange {
                     self.lost = true;
                     self.tell(Heard::Lost);
                 }
@@ -594,12 +602,23 @@ impl Requests {
 
     fn stranger(&mut self) {
         self.close();
-        self.mode = Mode::Stranger;
-        self.tell(Heard::Stranger);
+        if !self.strange {
+            self.strange = true;
+            self.tell(Heard::Stranger);
+        }
+        self.failures += 1;
+        if self.failures >= RELOCATE_AFTER {
+            self.failures = 0;
+            self.relocate();
+        }
+        self.mode = Mode::Connecting;
+        let wait = self.backoff.step();
+        self.later(wait);
     }
 
     fn unpaired(&mut self) {
         self.close();
+        self.strange = false;
         let _ = self.env.ports.store.erase(Slot::Home);
         let _ = self.env.ports.store.erase(Slot::Address);
         self.kept = None;
@@ -609,6 +628,7 @@ impl Requests {
     }
 
     fn forget(&mut self) {
+        self.strange = false;
         if self.session.is_some() {
             let _ = self.authed_once("DELETE", "/api/device", None);
         }
@@ -730,6 +750,5 @@ enum Next {
     Again(u64),
     Paired(Admitted, HomeKey),
     Failed,
-    Stranger,
     Stopped,
 }

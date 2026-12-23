@@ -15,7 +15,7 @@ Open Cardputer is a remote for Open Home. The device is an ESP32-S3 with 512 KB 
 
 `now` is in milliseconds, from any start. A wish is one of `Scan`, `Join { ssid, password }`, `Pair { home }`, `Act(Act)`, `Forget` and `Brightness(percent)`. An `Act` has the shape of an act of the Open Home protocol, and a test reads it with the SDK.
 
-`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others.
+`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `ListBegin`, `ListItem`, `ListEnd`, `ListAbort`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others. A list that comes thing by thing is `ListBegin`, a `ListItem` for each and `ListEnd`: the old things stay until the end, and `ListEnd` drops those that were not told again, keeps the holds and the place of the person, and a `ListAbort` leaves the old things as they were. `Things` takes a whole list at once, for the simulator and the tests.
 
 A runtime with Wi-Fi and TLS has to bring:
 
@@ -31,19 +31,32 @@ A runtime with Wi-Fi and TLS has to bring:
 
 `Home` lives on the thread of the face and is not shared. It gets the wishes of the face and gives back news, and the threads pass owned data. The stream is read byte by byte, and each thing is cut out of the array and read with serde into `Told`, with only the fields that the face uses. A thing over 16 KiB, a thing that does not read and the things after the 300th are skipped, and the rest goes on.
 
-The rules of Connections in `docs/devices.md` are kept for each request that carries a secret: its connection has to show a leaf of the last list that the home signed, or be trusted by the platform. A leaf that is not known gets a hello first, and a list without it closes the connection. The window of pairing and the code are shown only after the signature of the home fitted. The portal is found without mDNS by asking the private addresses of the own /24 on port 8443 with a hello, a few at a time, and a person may type an address. Retries wait 1, 2, 4 and up to 30 seconds, and a new session starts before the hour ends. Titles of plugins come through `POST /api/words`, only for what is shown.
+The rules of Connections in `docs/devices.md` are kept for each request that carries a secret: its connection has to show a leaf of the last list that the home signed, or be trusted by the platform. A leaf that is not known gets a hello first, and a list without it closes the connection. The nonce of the device is drawn for each attempt of pairing, goes into the first step, and is consumed by the second one, which sends it in the clear, so no nonce that left can open a later commitment. A hello is checked for its signature before its home key is compared: a signature that does not fit is a failed attempt, and a right signature of another home key shows the screen `Stranger` while the device goes on trying with the backoff and comes back by itself, with nothing sent and nothing erased. During pairing another key is a failed attempt. The window of pairing and the code are shown only after the signature of the home fitted. The portal is found without mDNS by asking the private addresses of the own /24 on port 8443 with a hello, a few at a time, and a person may type an address. Retries wait 1, 2, 4 and up to 30 seconds, and a new session starts before the hour ends. Titles of plugins come through `POST /api/words`, only for what is shown.
 
 `crates/host` has the ports of a computer, and its tests play each rule against a stub portal over real TLS. The stub is in `crates/host/tests/support`. A test that is ignored without `OPEN_HOME=<path>` starts the real portal on a free port and pairs, reads, acts and removes the device.
 
-The heap of the client is measured by `crates/host/tests/memory.rs` with a connection in memory that plays 300 KB of things in pieces of 512 bytes, and with the stacks of the device (run it with `--release`, as a debug build needs larger stacks):
+The heap of the client is measured by `crates/host/tests/memory.rs` with a connection in memory that plays 300 KB of things in pieces of 512 bytes, and with the stacks of the device (run it with `--release`, as a debug build needs larger stacks). The heap held is bytes allocated minus bytes freed, a sampler thread finds the peak, and the face alone (the same 100 things read into a new face) is taken off, so the numbers are of the client above the face. The stub and the rig are quiet and record nothing while it runs.
 
-| What | Bytes |
+| What | Bytes | Limit |
+| --- | --- | --- |
+| The face holding the 100 things | 51,068 | |
+| First list, peak above the face | 36,800 | 40,000 |
+| At rest after 100 things, above the face | 9,048 | 12,000 |
+| A reconnect with 100 things on the screen, peak | 23,000 | 40,000 |
+| What a reconnect leaves behind | 0 | 2,000 |
+
+TLS is not in these numbers: the firmware counts it. What the client keeps at rest, from what is over 1 KB:
+
+| Part | Bytes |
 | --- | --- |
-| The face holding the 100 things | 68,000 |
-| The client at its peak, above the face | 127,000 |
-| The client when it is idle | 53,000 |
+| The queue of commands to the thread of requests: 16 places of 120 bytes | 1,900 |
+| The connection of the stream: its buffer of 1 KiB and the buffer of one element, which grows to the size of the biggest thing and stays | 1,800 |
+| The queue of the follow orders to the stream: 4 places of 168 bytes | 700 |
+| The rest: the structures of `Home`, `Requests` and `Stream`, the key and the address kept, the lists of trusted leaves | about 4,600 |
 
-The test fails above 150,000 bytes for the client. TLS is not in these numbers: the firmware counts it.
+The thread of requests lets its connection go after 5 seconds without a request, so its TLS is free at rest. The next request opens a new connection, and a token goes on it only when its leaf is in the last list that the home signed. The queues are bounded and take their space at once: an unbounded channel of the standard library allocates a block of 31 places on the first message, which was 9 KB for these two. The queue of things to the face holds one place, so the thread of the stream waits while the face builds a thing, and a thing is built into a `Thing` when it is heard, one at a time, so no raw list and no list of things are held together.
+
+The first numbers of this file (127,000 at the peak, 53,000 at rest, 68,000 for the face) were counted twice for every `realloc`, and they were wrong. The stacks are 12, 16 and 12 KiB for the search, the requests and the stream. A computer cannot go below 16 KiB for a thread, and the client runs with every stack at 16 KiB in release, so the use is under 16 KiB each. How far under, and whether 12 KiB is enough for the search and the stream, has to be read on the device (the high water mark of each task).
 
 ## What the screen shows
 

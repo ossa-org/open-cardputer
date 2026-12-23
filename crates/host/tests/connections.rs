@@ -5,7 +5,7 @@ mod support;
 use std::sync::Arc;
 
 use open_cardputer_face::demo;
-use open_cardputer_face::{Key, News};
+use open_cardputer_face::{Act, Do, Key, News, Wish};
 use open_cardputer_home::crypto::{self, DeviceKey};
 use open_cardputer_home::ports::{Connection, Dial, Slot, Store};
 use open_cardputer_host::{MemoryStore, Rustls};
@@ -78,27 +78,44 @@ fn a_renewed_certificate_is_not_trusted_on_a_connection_that_kept_the_old_one() 
         state.list = vec![new.hash];
     }
     portal.change_leaf(new.clone());
-    rig.until("the session was renewed on the new certificate", 15, |_| {
+    let renewed = |portal: &Portal| {
         portal.seen().iter().any(|seen| {
             seen.order >= before && seen.leaf == new.hash && seen.path == "/api/device/session"
         })
-    });
-    let after: Vec<Seen> = portal
+    };
+    for _ in 0..200 {
+        if renewed(&portal) {
+            break;
+        }
+        rig.pass(vec![Wish::Act(Act {
+            plugin: "hue".to_owned(),
+            thing: "lamp-sofa".to_owned(),
+            action: Do::Write {
+                property: "on".to_owned(),
+                value: serde_json::json!(true),
+            },
+        })]);
+        rig.for_a_while(100);
+    }
+    assert!(
+        renewed(&portal),
+        "the session was renewed on the new certificate"
+    );
+    let all: Vec<Seen> = portal
         .seen()
         .into_iter()
         .filter(|seen| seen.order >= before)
         .collect();
+    let hello = all
+        .iter()
+        .find(|seen| seen.leaf == old.hash && seen.path == "/api/device/hello")
+        .expect("the kept connection was asked for a hello first");
+    let after: Vec<&Seen> = all.iter().filter(|seen| seen.order > hello.order).collect();
     assert!(
         after
             .iter()
             .all(|seen| seen.leaf != old.hash || !seen.secret()),
         "a secret went on the old certificate after the renewal: {after:?}"
-    );
-    assert!(
-        after
-            .iter()
-            .any(|seen| seen.leaf == old.hash && seen.path == "/api/device/hello"),
-        "the kept connection was asked for a hello first"
     );
     rig.until("the stream follows on the new certificate", 15, |_| {
         portal.seen().iter().any(|seen| {
@@ -108,15 +125,16 @@ fn a_renewed_certificate_is_not_trusted_on_a_connection_that_kept_the_old_one() 
 }
 
 #[test]
-fn a_home_with_another_key_stops_the_client_and_tells_the_person() {
+fn a_home_with_another_key_is_shown_as_a_stranger_and_the_device_comes_back_when_the_home_does() {
     let portal = start();
     let mut rig = connect(&portal);
     rig.until("home", 10, |rig| rig.screen() == "home");
     let before = portal.seen().len();
+    let real = DeviceKey::from_bytes(&[0x22; 32]).expect("a key");
     portal.state().home = DeviceKey::from_bytes(&[0x33; 32]).expect("a key");
     portal.cut();
     rig.until("the person is told", 15, |rig| rig.screen() == "stranger");
-    rig.for_a_while(300);
+    rig.for_a_while(600);
     let after: Vec<Seen> = portal
         .seen()
         .into_iter()
@@ -124,15 +142,70 @@ fn a_home_with_another_key_stops_the_client_and_tells_the_person() {
         .collect();
     assert!(after.iter().all(|seen| !seen.secret()), "{after:?}");
     assert!(
-        rig.store.read(Slot::Home).expect("read").is_some(),
-        "the key is kept until the person decides"
+        after
+            .iter()
+            .filter(|seen| seen.path == "/api/device/hello")
+            .count()
+            >= 2,
+        "the device goes on trying"
     );
+    assert!(
+        rig.store.read(Slot::Home).expect("read").is_some(),
+        "nothing kept is erased"
+    );
+    portal.state().home = real;
+    rig.until("home again without a key", 30, |rig| rig.screen() == "home");
+    assert!(rig.store.read(Slot::Home).expect("read").is_some());
+}
+
+#[test]
+fn a_stranger_is_forgotten_when_the_person_says_so() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    rig.until("home", 10, |rig| rig.screen() == "home");
+    portal.state().home = DeviceKey::from_bytes(&[0x33; 32]).expect("a key");
+    portal.cut();
+    rig.until("the person is told", 15, |rig| rig.screen() == "stranger");
     rig.press(Key::Esc);
     rig.until("everything is forgotten", 5, |rig| {
         rig.store.read(Slot::Home).expect("read").is_none()
     });
     assert!(rig.store.read(Slot::Key).expect("read").is_none());
     assert!(rig.store.read(Slot::Address).expect("read").is_none());
+}
+
+#[test]
+fn a_forged_answer_with_another_key_is_no_stranger_and_costs_nothing() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    rig.until("home", 10, |rig| rig.screen() == "home");
+    let before = portal.seen().len();
+    let real = DeviceKey::from_bytes(&[0x22; 32]).expect("a key");
+    {
+        let mut state = portal.state();
+        state.home = DeviceKey::from_bytes(&[0x33; 32]).expect("a key");
+        state.signer = Some(DeviceKey::from_bytes(&[0x44; 32]).expect("a key"));
+    }
+    portal.cut();
+    rig.for_a_while(1500);
+    assert_ne!(
+        rig.screen(),
+        "stranger",
+        "a signature that does not fit is no stranger"
+    );
+    let after: Vec<Seen> = portal
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.order >= before)
+        .collect();
+    assert!(after.iter().all(|seen| !seen.secret()), "{after:?}");
+    assert!(rig.store.read(Slot::Home).expect("read").is_some());
+    {
+        let mut state = portal.state();
+        state.home = real;
+        state.signer = None;
+    }
+    rig.until("home again without a key", 30, |rig| rig.screen() == "home");
 }
 
 #[test]
@@ -289,4 +362,92 @@ fn a_leaf_that_the_platform_trusts_for_the_name_needs_no_list() {
     rig.online();
     rig.until("home", 10, |rig| rig.screen() == "home");
     let _ = News::Lost;
+}
+
+fn revealed_and_committed(portal: &Portal) -> (Vec<(String, String)>, Vec<String>) {
+    let value = |body: &str, name: &str| {
+        serde_json::from_str::<serde_json::Value>(body).expect("json")[name]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let seen = portal.seen();
+    let joins = seen
+        .iter()
+        .filter(|seen| seen.method == "PUT" && seen.path == "/api/device/pair")
+        .map(|seen| (value(&seen.body, "key"), value(&seen.body, "nonce")))
+        .collect();
+    let commitments = seen
+        .iter()
+        .filter(|seen| seen.method == "POST" && seen.path == "/api/device/pair")
+        .map(|seen| value(&seen.body, "commitment"))
+        .collect();
+    (joins, commitments)
+}
+
+#[test]
+fn a_nonce_that_left_in_a_join_opens_no_other_commitment_whatever_made_the_device_try_again() {
+    for refusals in [
+        vec!["this took too long, start again"; 2],
+        vec!["this device cannot be added"; 2],
+        vec!["nobody is adding a device"; 2],
+        vec![
+            "this took too long, start again",
+            "this device cannot be added",
+        ],
+    ] {
+        let portal = start();
+        portal.open_window();
+        portal.state().join_refusals = refusals.clone();
+        let mut rig = Rig::new();
+        rig.online();
+        rig.until("no home found", 10, |rig| rig.screen() == "no-home");
+        rig.press(Key::Ok);
+        rig.type_text(&portal.url());
+        rig.press(Key::Ok);
+        rig.until("the code", 40, |rig| rig.screen() == "code");
+        let (joins, commitments) = revealed_and_committed(&portal);
+        assert_eq!(joins.len(), refusals.len() + 1, "{refusals:?}");
+        assert_eq!(
+            commitments.len(),
+            joins.len(),
+            "a fresh begin for each join"
+        );
+        for (key, nonce) in &joins {
+            let opens = commitments
+                .iter()
+                .filter(|commitment| crypto::commitment(key, nonce) == **commitment)
+                .count();
+            assert_eq!(
+                opens, 1,
+                "a nonce that left opens only its own commitment: {refusals:?}"
+            );
+        }
+        let mut nonces: Vec<_> = joins.iter().map(|(_, nonce)| nonce.clone()).collect();
+        nonces.sort();
+        nonces.dedup();
+        assert_eq!(nonces.len(), joins.len(), "no nonce is sent twice");
+    }
+}
+
+#[test]
+fn a_nonce_is_fresh_for_a_begin_that_never_got_to_a_join() {
+    let portal = start();
+    let mut rig = Rig::new();
+    rig.online();
+    rig.until("no home found", 10, |rig| rig.screen() == "no-home");
+    rig.press(Key::Ok);
+    rig.type_text(&portal.url());
+    rig.press(Key::Ok);
+    rig.for_a_while(1500);
+    let (_, refused) = revealed_and_committed(&portal);
+    assert!(refused.len() >= 2, "the closed window was asked again");
+    portal.open_window();
+    rig.until("the code", 30, |rig| rig.screen() == "code");
+    let (joins, commitments) = revealed_and_committed(&portal);
+    assert_eq!(joins.len(), 1);
+    assert_eq!(
+        crypto::commitment(&joins[0].0, &joins[0].1),
+        commitments[commitments.len() - 1]
+    );
 }

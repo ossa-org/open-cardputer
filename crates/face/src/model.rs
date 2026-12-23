@@ -562,6 +562,7 @@ pub struct Thing {
     pub facets: Vec<Facet>,
     pub(crate) at: u8,
     pub(crate) picks: Vec<u8>,
+    pub(crate) fresh: bool,
 }
 
 impl Thing {
@@ -611,6 +612,7 @@ impl Thing {
             facets: vec![Facet::Battery { prop: 0 }, Facet::Screen, Facet::Disconnect],
             at: 0,
             picks: vec![u8::MAX; 3],
+            fresh: false,
         }
     }
 
@@ -1239,6 +1241,7 @@ impl Told {
             facets: Vec::new(),
             at: 0,
             picks: Vec::new(),
+            fresh: false,
         };
         built.facets = facet::of(&built);
         built.picks = vec![u8::MAX; built.facets.len()];
@@ -1290,5 +1293,67 @@ impl Thing {
             };
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read<T: serde::de::DeserializeOwned>(json: &str) -> T {
+        serde_json::from_str(json).expect("it reads")
+    }
+
+    #[test]
+    fn a_level_of_any_other_kind_is_out_of_reach() {
+        for odd in [
+            "true",
+            "-3",
+            "3",
+            "1.5",
+            "null",
+            "[1, [2]]",
+            "{\"a\": 1}",
+            "\"root\"",
+        ] {
+            assert!(read::<Needed>(odd).0.is_none(), "{odd}");
+        }
+        assert_eq!(read::<Needed>("\"manage\"").0, Some(Level::Manage));
+    }
+
+    #[test]
+    fn a_number_that_is_anything_else_is_left_out() {
+        for odd in ["true", "\"x\"", "null", "[1, 2]", "{\"a\": [1]}"] {
+            assert!(read::<Lenient>(odd).0.is_none(), "{odd}");
+        }
+        assert_eq!(read::<Lenient>("-2").0, Some(-2.0));
+        assert_eq!(read::<Lenient>("2.5").0, Some(2.5));
+    }
+
+    #[test]
+    fn a_type_is_a_name_or_the_first_name_that_is_not_null() {
+        assert_eq!(
+            read::<Named>("[\"null\", \"string\"]").0.as_deref(),
+            Some("string")
+        );
+        assert_eq!(read::<Named>("\"integer\"").0.as_deref(), Some("integer"));
+    }
+
+    #[test]
+    fn a_value_of_a_kind_that_is_not_expected_is_other_and_a_number_is_a_number() {
+        for odd in ["null", "[1, 2]", "{\"a\": {}}"] {
+            assert!(matches!(read::<Scalar>(odd), Scalar::Other), "{odd}");
+        }
+        assert!(matches!(read::<Scalar>("-4"), Scalar::Num(n) if n == -4.0));
+        assert_eq!(Scalar::Num(f64::NAN).json(), serde_json::Value::Null);
+        assert_eq!(Scalar::Other.json(), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn fields_of_another_kind_are_empty() {
+        for odd in ["null", "true", "1.5", "-1", "3", "\"x\"", "[1, 2]"] {
+            let fields = read::<Fields>(odd);
+            assert!(fields.hue.is_none() && fields.date.is_none(), "{odd}");
+        }
     }
 }

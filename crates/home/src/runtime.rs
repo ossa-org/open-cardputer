@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::io;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{Builder, JoinHandle};
 
-use open_cardputer_face::{Act, Face, Home as Found, Language, News, Settings, Thing, Told, Wish};
+use open_cardputer_face::{Act, Face, Home as Found, Language, News, Settings, Told, Wish};
 
 use crate::link::Env;
 use crate::ports::Ports;
@@ -102,16 +102,16 @@ pub(crate) enum Inbox {
 /// what the workers heard into news.
 #[derive(Debug)]
 pub struct Home {
-    commands: Sender<Inbox>,
+    commands: SyncSender<Inbox>,
     heard: Receiver<Heard>,
     stop: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     paired: bool,
     settings: Settings,
-    building: Option<Vec<Thing>>,
     asked: HashSet<(String, String)>,
     looked: Option<(String, String)>,
     ask_again: bool,
+    listing: bool,
 }
 
 /// The threads of the network: the one of requests and the one of the stream. Hand each to a thread
@@ -160,14 +160,16 @@ impl Workers {
     }
 }
 
-const BACKLOG: usize = 8;
+const BACKLOG: usize = 1;
+const COMMANDS: usize = 16;
+const FOLLOWS: usize = 4;
 
 impl Home {
     /// Makes the two sides. Nothing goes on the network until [`Home::online`].
     pub fn new(ports: Ports, config: Config, settings: Settings) -> (Self, Workers) {
-        let (commands, inbox) = mpsc::channel();
+        let (commands, inbox) = mpsc::sync_channel(COMMANDS);
         let (told, heard) = mpsc::sync_channel(BACKLOG);
-        let (follow, followed) = mpsc::channel();
+        let (follow, followed) = mpsc::sync_channel(FOLLOWS);
         let paired = crate::requests::kept(&ports);
         let stop = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
@@ -187,10 +189,10 @@ impl Home {
             epoch,
             paired,
             settings,
-            building: None,
             asked: HashSet::new(),
             looked: None,
             ask_again: false,
+            listing: false,
         };
         (
             home,
@@ -221,7 +223,7 @@ impl Home {
     /// Takes the wishes of the face that are for the home: pairing, acts and forgetting. Any other
     /// wish comes back for the platform to do.
     pub fn wish(&mut self, wish: Wish) -> Option<Wish> {
-        let send = |commands: &Sender<Inbox>, command| {
+        let send = |commands: &SyncSender<Inbox>, command| {
             let _ = commands.send(Inbox::Face(command));
         };
         match wish {
@@ -287,25 +289,21 @@ impl Home {
                 News::Settings(self.settings)
             }
             Heard::Begin => {
-                self.building = Some(Vec::new());
-                return Vec::new();
+                self.listing = true;
+                News::ListBegin
             }
-            Heard::Item(told) => {
-                if let (Some(list), Ok(thing)) = (&mut self.building, face.build(told)) {
-                    list.push(thing);
-                }
-                return Vec::new();
-            }
-            Heard::End => match self.building.take() {
-                Some(list) => {
-                    self.ask_again = true;
-                    News::Things(list)
-                }
-                None => return Vec::new(),
+            Heard::Item(told) => match face.build(told) {
+                Ok(thing) => News::ListItem(thing),
+                Err(_) => return Vec::new(),
             },
+            Heard::End => {
+                self.listing = false;
+                self.ask_again = true;
+                News::ListEnd
+            }
             Heard::Abort => {
-                self.building = None;
-                return Vec::new();
+                self.listing = false;
+                News::ListAbort
             }
             Heard::Thing(told) => match face.build(told) {
                 Ok(thing) => {
@@ -336,7 +334,7 @@ impl Home {
     }
 
     fn translate(&mut self, face: &Face) {
-        if self.settings.language == Language::En {
+        if self.settings.language == Language::En || self.listing {
             return;
         }
         let now = face

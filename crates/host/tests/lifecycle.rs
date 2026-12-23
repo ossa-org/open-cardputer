@@ -11,7 +11,7 @@ use open_cardputer_face::{Act, Do, Key, Wish};
 use open_cardputer_home::ports::{Slot, Store};
 use open_cardputer_host::MemoryStore;
 use serde_json::json;
-use support::portal::Portal;
+use support::portal::{Portal, Seen, leaf};
 use support::rig::{Remap, Rig, SPEED, prefill, roomy, things_event};
 
 fn start() -> Portal {
@@ -317,4 +317,42 @@ fn an_unreachable_portal_is_retried_and_the_screen_says_it_is_lost() {
     let again = Portal::again(state, address);
     rig.until("home", 40, |rig| rig.screen() == "home");
     assert!(again.connections() > 0);
+}
+
+#[test]
+fn the_connection_of_requests_is_let_go_when_idle_and_the_next_one_gets_no_token_unless_its_leaf_is_listed()
+ {
+    let portal = start();
+    let mut rig = connect(&portal);
+    rig.pass(vec![switch()]);
+    rig.until("the first act", 10, |_| {
+        portal.seen_of("/api/act").len() == 1
+    });
+    rig.for_a_while(12_000);
+    let before = portal.seen().len();
+    let stranger = leaf();
+    portal.change_leaf(stranger.clone());
+    rig.pass(vec![switch()]);
+    rig.until("the new connection is asked", 10, |_| {
+        portal.seen().iter().any(|seen| {
+            seen.order >= before && seen.leaf == stranger.hash && seen.path == "/api/device/hello"
+        })
+    });
+    rig.for_a_while(500);
+    let after: Vec<Seen> = portal
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.order >= before)
+        .collect();
+    assert!(
+        after
+            .iter()
+            .all(|seen| seen.leaf != stranger.hash || !seen.secret()),
+        "{after:?}"
+    );
+    assert_eq!(
+        portal.seen_of("/api/act").len(),
+        1,
+        "the act was refused, not sent"
+    );
 }

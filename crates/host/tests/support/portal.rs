@@ -88,6 +88,8 @@ pub struct State {
     pub language: Option<String>,
     pub degrees: Option<String>,
     pub refuse_acts: bool,
+    pub join_refusals: Vec<&'static str>,
+    pub record: bool,
     pub switch_leaf_after_hellos: Option<(usize, Leaf)>,
     pub hellos: usize,
     pub events: Vec<Vec<u8>>,
@@ -150,6 +152,8 @@ pub fn new_state(first: Leaf, home: DeviceKey) -> Arc<Mutex<State>> {
         language: None,
         degrees: None,
         refuse_acts: false,
+        join_refusals: Vec::new(),
+        record: true,
         switch_leaf_after_hellos: None,
         hellos: 0,
         events: Vec::new(),
@@ -479,15 +483,17 @@ pub fn dispatch(
     {
         let mut held = state.lock().expect("state");
         let order = held.seen.len();
-        held.seen.push(Seen {
-            order,
-            connection: id,
-            leaf,
-            method: method.clone(),
-            path: path.clone(),
-            token: token.clone(),
-            body: body.clone(),
-        });
+        if held.record {
+            held.seen.push(Seen {
+                order,
+                connection: id,
+                leaf,
+                method: method.clone(),
+                path: path.clone(),
+                token: token.clone(),
+                body: body.clone(),
+            });
+        }
     }
     if method == "GET" && path == "/api/changes" {
         let held = state.lock().expect("state");
@@ -672,6 +678,9 @@ fn route(
             (200, Some(answer))
         }
         ("PUT", "/api/device/pair") => {
+            if let Some(message) = held.join_refusals.pop() {
+                return refuse(message);
+            }
             if !held.window {
                 return refuse("nobody is adding a device");
             }

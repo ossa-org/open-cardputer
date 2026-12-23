@@ -107,12 +107,30 @@ pub(crate) struct Admitted {
     pub fahrenheit: Option<bool>,
 }
 
-/// What the first step of pairing gave, after its signature fit.
+/// The nonce of the device for one attempt of pairing. It is drawn for that attempt, goes into
+/// [`Link::begin`] and from there into [`Link::join`], which consumes it, so it cannot be sent twice.
+/// It is not `Clone`, and it is never shown.
+pub(crate) struct Nonce(String);
+
+impl Nonce {
+    pub fn draw(env: &Env) -> Self {
+        Self(env.nonce())
+    }
+}
+
+/// What the first step of pairing gave, after its signature fit. It owns the nonce of the device.
 pub(crate) struct Begun {
+    home: HomeKey,
+    nonce: String,
+    ticket: String,
+    list: Vec<[u8; 32]>,
+    mine: Nonce,
+}
+
+/// What a join that the portal took leaves: the home, and the code to show.
+pub(crate) struct Joined {
     pub home: HomeKey,
-    pub nonce: String,
-    pub ticket: String,
-    pub list: Vec<[u8; 32]>,
+    pub code: String,
 }
 
 #[derive(Deserialize)]
@@ -300,8 +318,9 @@ impl Link {
         self.call(method, path, token, body)
     }
 
-    /// Asks for a pass. With the key of the home that this device is paired with, a home with another
-    /// key is a stranger. The list of certificates that the home signed becomes the one that vouches,
+    /// Asks for a pass. With the key of the home that this device is paired with, a home that signs with
+    /// another key is a stranger, but only after its signature fits: an answer that anybody could forge
+    /// is a failure and nothing more. The list of certificates that the home signed becomes the one that vouches,
     /// and a connection whose leaf is not in it is `Unchecked`.
     pub fn hello(&mut self, env: &Env, paired: Option<&HomeKey>) -> Result<Hello, Trouble> {
         let nonce = env.nonce();
@@ -309,14 +328,14 @@ impl Link {
         let answer: HelloAnswer =
             serde_json::from_slice(&text).map_err(|_| Trouble::Bad("hello"))?;
         let home = HomeKey::parse(&answer.home).ok_or(Trouble::Bad("hello"))?;
+        let signed = crypto::hello_text(&nonce, &answer.certificates, &answer.pass);
+        if !home.verifies(&signed, &answer.signature) {
+            return Err(Trouble::Bad("signature"));
+        }
         if let Some(paired) = paired
             && paired.text() != home.text()
         {
             return Err(Trouble::Stranger);
-        }
-        let signed = crypto::hello_text(&nonce, &answer.certificates, &answer.pass);
-        if !home.verifies(&signed, &answer.signature) {
-            return Err(Trouble::Bad("signature"));
         }
         let list = leaves(&answer.certificates).ok_or(Trouble::Bad("certificates"))?;
         let holds = list.contains(&self.http.leaf());
@@ -393,8 +412,8 @@ impl Link {
 
     /// Step 1 of pairing. The answer is signed by the home that it names, and the leaf of this
     /// connection has to be in the list that it signed.
-    pub fn begin(&mut self, key: &DeviceKey, nonce: &str) -> Result<Begun, Trouble> {
-        let commitment = crypto::commitment(&key.public(), nonce);
+    pub fn begin(&mut self, key: &DeviceKey, mine: Nonce) -> Result<Begun, Trouble> {
+        let commitment = crypto::commitment(&key.public(), &mine.0);
         let body = json!({ "commitment": commitment }).to_string();
         let text = self.open_call("/api/device/pair", &body)?;
         let answer: BeginAnswer =
@@ -421,33 +440,38 @@ impl Link {
             nonce: answer.nonce,
             ticket: answer.ticket,
             list,
+            mine,
         })
     }
 
-    /// Step 2 of pairing: the ticket goes only on a connection that `begin` checked.
-    pub fn join(
-        &mut self,
-        key: &DeviceKey,
-        nonce: &str,
-        name: &str,
-        begun: &Begun,
-    ) -> Result<(), Trouble> {
+    /// Step 2 of pairing: the ticket goes only on a connection that `begin` checked. It takes the
+    /// `Begun` and with it the nonce, which leaves in this request, so what a failure leaves is
+    /// nothing that could be used again.
+    pub fn join(&mut self, key: &DeviceKey, name: &str, begun: Begun) -> Result<Joined, Trouble> {
         let signature = key.sign(&crypto::join_text(begun.home.text(), &begun.ticket, name));
         let body = json!({
             "ticket": begun.ticket,
             "key": key.public(),
-            "nonce": nonce,
+            "nonce": begun.mine.0,
             "name": name,
             "signature": signature,
         })
         .to_string();
         let (status, text) =
             self.secret_call(&begun.list, "PUT", "/api/device/pair", None, Some(&body))?;
-        if status == 204 {
-            Ok(())
-        } else {
-            Err(refusal(status, &text))
+        if status != 204 {
+            return Err(refusal(status, &text));
         }
+        let code = crypto::code(
+            &key.public(),
+            begun.home.text(),
+            &begun.mine.0,
+            &begun.nonce,
+        );
+        Ok(Joined {
+            home: begun.home,
+            code,
+        })
     }
 
     /// A request with the token of the device.
