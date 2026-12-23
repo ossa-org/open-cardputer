@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds the firmware in Docker and writes one merged image to dist/. Nothing is installed on this
-# computer and nothing is flashed.
+# computer and nothing is flashed. The repository is mounted read-only, without .git, and only
+# dist/ can be written.
 #
 #   scripts/build.sh                 the image with the made-up home (feature "demo")
 #   scripts/build.sh --probe         the test build, image dist/open-cardputer-probe.bin
-#   scripts/build.sh --secure        image in secure/, never in dist/; refused unless OPEN_CARDPUTER_SECURE=burn-fuses-i-understand
 #   scripts/build.sh --check         the clippy check for the chip, no image
 set -euo pipefail
 
@@ -15,24 +15,26 @@ mode=release
 for argument in "$@"; do
   case "$argument" in
     --probe) mode=probe ;;
-    --secure) mode=secure ;;
     --check) mode=check ;;
     *) echo "unknown option: $argument" >&2; exit 2 ;;
   esac
 done
 
-if [ "$mode" = secure ] && [ "${OPEN_CARDPUTER_SECURE:-}" != "burn-fuses-i-understand" ]; then
-  echo "refused: --secure sets up flash encryption, which burns fuses and cannot be undone." >&2
-  echo "Read firmware/README.md, then set OPEN_CARDPUTER_SECURE=burn-fuses-i-understand." >&2
-  exit 3
-fi
-
 command -v docker >/dev/null || { echo "docker is needed" >&2; exit 4; }
 mkdir -p "$ROOT/dist"
 
+git_mount=()
+if [ -f "$ROOT/.git" ]; then
+  git_mount=(-v /dev/null:/work/.git:ro)
+elif [ -d "$ROOT/.git" ]; then
+  git_mount=(--tmpfs /work/.git)
+fi
+
 exec docker run --rm --user root \
   -e "MODE=$mode" \
-  -v "$ROOT:/work" \
+  -v "$ROOT:/work:ro" \
+  "${git_mount[@]}" \
+  -v "$ROOT/dist:/work/dist" \
   -v open-cardputer-target:/work/firmware/target \
   -v open-cardputer-idf:/work/firmware/.embuild \
   -v open-cardputer-registry:/home/esp/.cargo/registry \

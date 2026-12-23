@@ -6,13 +6,7 @@ source /home/esp/export-esp.sh
 export PATH=/home/esp/.cargo/bin:$PATH RUSTUP_HOME=/home/esp/.rustup CARGO_HOME=/home/esp/.cargo
 (cd / && git config --global --add safe.directory "*")
 
-if [ ! -f Cargo.lock ]; then
-  cargo generate-lockfile
-  for rustix in 1.1.6 1.1.5 1.1.4; do
-    cargo update -p rustix@1.1.7 --precise "$rustix" && break
-  done
-  cargo update -p libc --precise 0.2.191
-fi
+[ -f Cargo.lock ] || { echo "firmware/Cargo.lock is missing: the build is locked" >&2; exit 2; }
 grep -A1 'name = "libc"' Cargo.lock | grep -q '0.2.191'
 
 features=demo
@@ -27,13 +21,6 @@ case "$MODE" in
     target=target/probe
     name=open-cardputer-probe
     ;;
-  secure)
-    features=demo,secure-nvs
-    defaults="sdkconfig.defaults;sdkconfig.secure"
-    target=target/secure
-    name=open-cardputer-secure
-    out=/work/secure
-    ;;
 esac
 export ESP_IDF_SDKCONFIG_DEFAULTS="$defaults"
 export CARGO_TARGET_DIR="/work/firmware/$target"
@@ -45,9 +32,7 @@ if [ "$MODE" = check ]; then
 fi
 
 partitions=partitions.csv
-[ "$MODE" = secure ] && partitions=partitions.secure.csv
 
-mkdir -p "$out"
 cargo build --release --locked --ignore-rust-version --features "$features"
 elf="$CARGO_TARGET_DIR/xtensa-esp32s3-espidf/release/open-cardputer"
 espflash save-image --chip esp32s3 --flash-size 8mb --merge --skip-padding --partition-table "$partitions" \

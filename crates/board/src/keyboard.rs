@@ -235,9 +235,20 @@ impl Keyboard {
         Some(held.key)
     }
 
-    /// Forgets the repeat, for a key that only woke the screen.
+    /// Forgets the repeat, for a key that only woke the screen. A lone tap of the shift key that
+    /// woke the screen does not lock the capitals either.
     pub fn cancel(&mut self) {
         self.held = None;
+        self.shift_alone = false;
+    }
+
+    /// Forgets every key that is down, for when events may have been lost: a release that never
+    /// came must not leave a key repeating or the shift or `fn` key held for ever. The lock of the
+    /// capitals stays.
+    pub fn reset(&mut self) {
+        self.down.clear();
+        self.held = None;
+        self.shift_alone = false;
     }
 }
 
@@ -401,6 +412,32 @@ mod tests {
         k.feed(Event::Press(DOT), 0, false);
         k.cancel();
         assert_eq!(k.repeat(5000), None);
+    }
+
+    #[test]
+    fn a_tap_of_shift_that_only_woke_the_screen_does_not_lock_the_capitals() {
+        let mut k = Keyboard::new();
+        k.feed(Event::Press(AA), 0, false);
+        k.cancel();
+        k.feed(Event::Release(AA), 50, false);
+        assert!(!k.locked());
+        assert_eq!(k.feed(Event::Press(A), 100, true), Some(Key::Char('a')));
+    }
+
+    #[test]
+    fn after_lost_events_no_key_stays_held_and_the_lock_stays() {
+        let mut k = Keyboard::new();
+        k.feed(Event::Press(AA), 0, false);
+        k.feed(Event::Release(AA), 10, false);
+        assert!(k.locked());
+        k.feed(Event::Press(FN), 20, false);
+        k.feed(Event::Press(DOT), 30, false);
+        k.reset();
+        assert_eq!(k.repeat(5000), None);
+        assert!(k.locked());
+        assert_eq!(k.feed(Event::Press(DOT), 6000, false), Some(Key::Down));
+        k.reset();
+        assert_eq!(k.feed(Event::Press(A), 7000, true), Some(Key::Char('A')));
     }
 
     #[test]

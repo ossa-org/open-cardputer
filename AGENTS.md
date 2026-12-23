@@ -54,7 +54,7 @@ python3 -I scripts/test_flash.py
 
 **Keep `unsafe` in one place.** Only `firmware/src/raw.rs` may hold `unsafe`, and its documentation says why. The firmware keeps `libc` at 0.2.191 and `rustix` at 1.1.6 until `esp-idf-sys` builds with a newer one.
 
-**Never flash from a script that runs by itself.** An update goes over USB, started by a person with `scripts/flash.sh`. Nothing burns an eFuse unless `--secure` is asked for with its guard.
+**Never flash from a script that runs by itself.** An update goes over USB, started by a person with `scripts/flash.sh`. Nothing here burns an eFuse, and `flash.sh` refuses an image that uses flash encryption.
 
 **Keep secrets out of the probe.** The test build never sends a key, a token or a Wi-Fi password, and the normal image must not hold the probe (`scripts/check-no-probe.sh`).
 

@@ -63,7 +63,7 @@ impl Lcd {
         lcd._rst.set_high()?;
         sleep(Duration::from_millis(64));
         lcd.setup()?;
-        lcd.flush(&vec![0u16; WIDTH * HEIGHT])?;
+        lcd.clear()?;
         Ok(lcd)
     }
 
@@ -97,22 +97,47 @@ impl Lcd {
         self.command(0x21, &[])
     }
 
-    /// Sends a whole frame of `WIDTH * HEIGHT` pixels in RGB565.
-    pub fn flush(&mut self, pixels: &[u16]) -> Result<(), EspError> {
+    fn window(&mut self) -> Result<(), EspError> {
         let left = LCD_COLUMN_START;
         let right = left + WIDTH as u16 - 1;
         let top = LCD_ROW_START;
         let bottom = top + HEIGHT as u16 - 1;
         self.command(
             0x2A,
-            &[(left >> 8) as u8, left as u8, (right >> 8) as u8, right as u8],
+            &[
+                (left >> 8) as u8,
+                left as u8,
+                (right >> 8) as u8,
+                right as u8,
+            ],
         )?;
         self.command(
             0x2B,
-            &[(top >> 8) as u8, top as u8, (bottom >> 8) as u8, bottom as u8],
+            &[
+                (top >> 8) as u8,
+                top as u8,
+                (bottom >> 8) as u8,
+                bottom as u8,
+            ],
         )?;
         self.command(0x2C, &[])?;
-        self.dc.set_high()?;
+        self.dc.set_high()
+    }
+
+    /// Paints the panel black with the band that a frame goes through, so that no second screen
+    /// buffer is needed.
+    pub fn clear(&mut self) -> Result<(), EspError> {
+        self.window()?;
+        self.band.fill(0);
+        for _ in 0..HEIGHT.div_ceil(BAND_ROWS) {
+            self.spi.write(&self.band)?;
+        }
+        Ok(())
+    }
+
+    /// Sends a whole frame of `WIDTH * HEIGHT` pixels in RGB565.
+    pub fn flush(&mut self, pixels: &[u16]) -> Result<(), EspError> {
+        self.window()?;
         for rows in pixels.chunks(WIDTH * BAND_ROWS) {
             let used = rows.len() * 2;
             for (bytes, pixel) in self.band.chunks_exact_mut(2).zip(rows) {

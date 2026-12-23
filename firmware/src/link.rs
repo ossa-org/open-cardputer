@@ -11,7 +11,8 @@ use esp_idf_svc::sys::EspError;
 use esp_idf_svc::wifi::{AuthMethod, ClientConfiguration, Configuration, EspWifi};
 
 use open_cardputer_board::link::{Next, Rejoin};
-use open_cardputer_board::wifi::{Found, rank};
+use open_cardputer_board::secret::Secret;
+use open_cardputer_board::wifi::{Auth, Found, auth_for, rank};
 use open_cardputer_face::Network;
 
 use crate::clock;
@@ -21,11 +22,15 @@ use crate::store::Store;
 const JOIN_TIMEOUT_MS: u64 = 20_000;
 const STEP: Duration = Duration::from_millis(250);
 
-/// What the screen asks of the radio.
+/// What the screen asks of the radio. A password in it never shows in a log.
 #[derive(Debug)]
 pub enum Order {
     Scan,
-    Join { ssid: String, password: String },
+    Join {
+        ssid: String,
+        password: Secret,
+        remember: bool,
+    },
     Forget,
 }
 
@@ -43,8 +48,9 @@ enum State {
     Idle,
     Joining {
         ssid: String,
-        password: String,
+        password: Secret,
         saved: bool,
+        remember: bool,
         since: u64,
     },
     Up,
@@ -63,10 +69,9 @@ fn configuration(ssid: &str, password: &str) -> Option<Configuration> {
     Some(Configuration::Client(ClientConfiguration {
         ssid: ssid.try_into().ok()?,
         password: password.try_into().ok()?,
-        auth_method: if password.is_empty() {
-            AuthMethod::None
-        } else {
-            AuthMethod::WPA2Personal
+        auth_method: match auth_for(password) {
+            Auth::Open => AuthMethod::None,
+            Auth::Protected => AuthMethod::WPA2Personal,
         },
         ..Default::default()
     }))
@@ -97,8 +102,8 @@ impl Radio {
         let _ = self.tell.send(Heard::Networks(rank(found)));
     }
 
-    fn begin(&mut self, ssid: String, password: String, saved: bool) {
-        let Some(configuration) = configuration(&ssid, &password) else {
+    fn begin(&mut self, ssid: String, password: Secret, saved: bool, remember: bool) {
+        let Some(configuration) = configuration(&ssid, password.expose()) else {
             let _ = self.tell.send(Heard::JoinFailed);
             return;
         };
@@ -120,6 +125,7 @@ impl Radio {
             ssid,
             password,
             saved,
+            remember,
             since: clock::now(),
         };
     }
@@ -143,13 +149,18 @@ impl Radio {
                 ssid,
                 password,
                 saved,
+                remember,
                 since,
             } => {
                 if self.wifi.is_up().unwrap_or(false) {
-                    let (ssid, password, saved) = (ssid.clone(), password.clone(), *saved);
-                    if !saved {
-                        let _ = self.store.set_text("ssid", &ssid);
-                        let _ = self.store.set_text("pass", &password);
+                    let (ssid, password, saved, remember) =
+                        (ssid.clone(), password.clone(), *saved, *remember);
+                    if !saved && remember {
+                        let kept = self.store.set_text("ssid", &ssid).is_ok()
+                            && self.store.set_text("pass", password.expose()).is_ok();
+                        if !kept {
+                            log::warn!("the network could not be saved");
+                        }
                     }
                     self.rejoin.joined();
                     crate::WIFI_UP.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -173,8 +184,8 @@ impl Radio {
                 if self.rejoin.due(now) == Next::Try
                     && let Some(ssid) = self.store.text("ssid")
                 {
-                    let password = self.store.text("pass").unwrap_or_default();
-                    self.begin(ssid, password, true);
+                    let password = Secret::new(self.store.text("pass").unwrap_or_default());
+                    self.begin(ssid, password, true, true);
                 }
             }
         }
@@ -182,11 +193,22 @@ impl Radio {
 
     fn order(&mut self, order: Order) {
         match order {
-            Order::Scan => self.scan(),
-            Order::Join { ssid, password } => self.begin(ssid, password, false),
+            Order::Scan => {
+                if matches!(self.state, State::Joining { .. }) {
+                    let _ = self.wifi.disconnect();
+                    self.state = State::Idle;
+                }
+                self.scan();
+            }
+            Order::Join {
+                ssid,
+                password,
+                remember,
+            } => self.begin(ssid, password, false, remember),
             Order::Forget => {
-                let _ = self.store.remove("ssid");
-                let _ = self.store.remove("pass");
+                if let Err(error) = self.store.wipe(&[crate::ui::BRIGHTNESS]) {
+                    log::error!("forget: {error}");
+                }
                 let _ = self.wifi.disconnect();
                 crate::WIFI_UP.store(false, std::sync::atomic::Ordering::Relaxed);
                 self.state = State::Idle;

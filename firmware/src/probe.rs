@@ -71,13 +71,13 @@ impl Probe {
         self.send(format!("err {word}\n").as_bytes());
     }
 
-    pub fn pong(&mut self) {
-        self.send(probe::hello().as_bytes());
+    pub fn pong(&mut self, failed: &[&str]) {
+        self.send(probe::hello(failed).as_bytes());
     }
 
     /// Sends the picture of the canvas, or a grey one when the screen may not leave.
-    pub fn shot(&mut self, canvas: &Canvas, screen: &str) {
-        self.send(probe::hello().as_bytes());
+    pub fn shot(&mut self, canvas: &Canvas, screen: &str, failed: &[&str]) {
+        self.send(probe::hello(failed).as_bytes());
         let mut out = Vec::new();
         let mut frame = |bytes: &[u8]| out.extend_from_slice(bytes);
         if probe::may_show(screen) {
@@ -89,15 +89,18 @@ impl Probe {
     }
 
     /// Tells the memory, and whether Wi-Fi is up.
-    pub fn mem(&mut self) {
-        let text = probe::memory(&crate::memory().line(), crate::wifi_up());
+    pub fn mem(&mut self, failed: &[&str]) {
+        let text = probe::memory(&crate::memory().line(), crate::wifi_up(), failed);
         self.send(text.as_bytes());
     }
 
     /// Opens a TLS connection and tells the hash of the leaf certificate, the trust and the memory
     /// while the connection is open.
     pub fn tls(&mut self, host: &str, port: u16) {
-        match raw::Tls::connect(host, port, TLS_TIMEOUT_MS) {
+        raw::leave_watchdog();
+        let result = raw::Tls::connect(host, port, TLS_TIMEOUT_MS);
+        raw::watch_this_thread();
+        match result {
             Ok((_connection, peer)) => {
                 let text = probe::certificate(
                     &peer.leaf_sha256,

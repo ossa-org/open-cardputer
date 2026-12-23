@@ -89,7 +89,7 @@ fn main() {
     esp_idf_svc::sys::link_patches();
     EspLogger::initialize_default();
     #[cfg(feature = "probe")]
-    log::set_max_level(log::LevelFilter::Warn);
+    log::set_max_level(log::LevelFilter::Off);
     clock::start();
 
     let peripherals = Peripherals::take().expect("peripherals are taken once");

@@ -14,8 +14,6 @@ FLASH = os.path.join(HERE, "flash.sh")
 sys.path.insert(0, HERE)
 import image  # noqa: E402
 
-SECURE = {"OPEN_CARDPUTER_SECURE": "burn-fuses-i-understand"}
-
 
 def entry(name, kind, sub, offset, size, flags=0):
     return b"\xaa\x50" + struct.pack("<BBII", kind, sub, offset, size) + name.ljust(16, b"\0") + struct.pack("<I", flags)
@@ -109,13 +107,33 @@ class Flash(unittest.TestCase):
             for args in ((), ("--first",)):
                 done = self.run_flash(*args, self.image(name, flags=1))
                 self.assertEqual(done.returncode, 3, done.stderr)
-                self.assertIn("burns eFuses", done.stderr)
+                self.assertIn("burn eFuses", done.stderr)
         self.assertEqual(self.calls(), [])
 
-    def test_the_same_variable_lets_it_through(self):
-        done = self.run_flash(self.image("s.bin", flags=1), env=SECURE)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(len(self.calls()), 3)
+    def test_no_variable_lets_an_encrypted_image_through(self):
+        done = self.run_flash(
+            self.image("s.bin", flags=1),
+            env={"OPEN_CARDPUTER_SECURE": "burn-fuses-i-understand"},
+        )
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_cut_parts_are_removed_on_every_path(self):
+        temporary = os.path.join(self.dir.name, "tmp")
+        os.mkdir(temporary)
+        for tools in (("espflash",), ("uvx",)):
+            for name in os.listdir(self.bin):
+                os.remove(os.path.join(self.bin, name))
+            done = self.run_flash(self.image("a.bin"), env={"TMPDIR": temporary}, tools=tools)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(os.listdir(temporary), [])
+        self.tool("espflash")
+        failing = os.path.join(self.bin, "espflash")
+        with open(failing, "w") as file:
+            file.write("#!/bin/sh\nexit 5\n")
+        done = self.run_flash(self.image("b.bin"), env={"TMPDIR": temporary}, tools=())
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(os.listdir(temporary), [])
 
     def test_what_cannot_be_read_is_refused(self):
         path = os.path.join(self.dir.name, "junk.bin")

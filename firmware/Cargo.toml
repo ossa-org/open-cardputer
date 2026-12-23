@@ -16,7 +16,6 @@ harness = false
 default = []
 demo = ["open-cardputer-face/demo", "dep:serde_json"]
 probe = []
-secure-nvs = []
 
 [dependencies]
 esp-idf-svc = "0.54"

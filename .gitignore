@@ -18,4 +18,3 @@ managed_components/
 .vscode/
 !crates/board/tests/data/probe-frame.bin
 __pycache__/
-secure/

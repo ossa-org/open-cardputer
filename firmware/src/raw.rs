@@ -1,7 +1,7 @@
 //! The one module of the firmware with `unsafe` code. Everything here is a call into ESP-IDF that
 //! the safe crates do not offer, and each function states what it relies on:
 //!
-//! - random bytes, the heap and the stack counters, and the task watchdog, which are plain C
+//! - random bytes, the heap and the stack counters, the task watchdog and the erasing of NVS, which are plain C
 //!   functions with no pointer that outlives the call;
 //! - one TLS connection through `esp-tls` that keeps the certificate of the server it spoke with.
 //!
@@ -54,6 +54,28 @@ pub fn stack_left() -> usize {
 pub fn watch_this_thread() {
     unsafe {
         sys::esp_task_wdt_add(core::ptr::null_mut());
+    }
+}
+
+/// Takes the calling thread out of the task watchdog, for a call that may block for long. Put it
+/// back with [`watch_this_thread`].
+pub fn leave_watchdog() {
+    unsafe {
+        sys::esp_task_wdt_delete(core::ptr::null_mut());
+    }
+}
+
+/// Erases the whole partition of NVS and starts it again empty, which is the only way to take old
+/// text out of flash. Nobody may use NVS meanwhile: close every handle first. It gives an
+/// `esp_err_t`, 0 for success.
+pub fn erase_nvs() -> i32 {
+    unsafe {
+        sys::nvs_flash_deinit();
+        let erased = sys::nvs_flash_erase();
+        if erased != 0 {
+            return erased;
+        }
+        sys::nvs_flash_init()
     }
 }
 

@@ -24,6 +24,7 @@ const REG_GPIO_INT_LVL_1: u8 = 0x26;
 const REG_GPIO_INT_EN_1: u8 = 0x1A;
 const CFG_KEY_AND_GPI_INTERRUPTS: u8 = 0x01 | 0x02;
 const MOST_EVENTS: usize = 16;
+const INT_OVERFLOW: u8 = 0x08;
 
 /// The keyboard.
 pub struct Keypad {
@@ -94,20 +95,41 @@ impl Keypad {
         self.write(REG_INT_STAT, 3)
     }
 
-    /// The events of the keys since the last call, oldest first.
-    pub fn poll(&mut self) -> Result<Vec<Event>, EspError> {
-        let mut events = Vec::new();
+    /// The events of the keys since the last call, oldest first. When something may have been
+    /// lost, an error of the bus, a full queue or an overflow that the chip reports, `lost` is
+    /// true and the caller forgets the keys that it thinks are down. The events read before an
+    /// error are never thrown away.
+    pub fn poll(&mut self) -> Polled {
+        let mut polled = Polled::default();
         if self.interrupt.is_high() {
-            return Ok(events);
+            return polled;
         }
+        let mut emptied = false;
         for _ in 0..MOST_EVENTS {
-            let raw = self.read(REG_KEY_EVENT_A)?;
-            if raw == 0 {
-                break;
+            match self.read(REG_KEY_EVENT_A) {
+                Ok(0) => {
+                    emptied = true;
+                    break;
+                }
+                Ok(raw) => polled.events.extend(matrix::decode(raw)),
+                Err(_) => {
+                    polled.lost = true;
+                    return polled;
+                }
             }
-            events.extend(matrix::decode(raw));
         }
-        self.write(REG_INT_STAT, 1)?;
-        Ok(events)
+        match self.read(REG_INT_STAT) {
+            Ok(status) => polled.lost |= !emptied || status & INT_OVERFLOW != 0,
+            Err(_) => polled.lost = true,
+        }
+        polled.lost |= self.write(REG_INT_STAT, 1 | INT_OVERFLOW).is_err();
+        polled
     }
+}
+
+/// What a poll of the keyboard found.
+#[derive(Debug, Default)]
+pub struct Polled {
+    pub events: Vec<Event>,
+    pub lost: bool,
 }

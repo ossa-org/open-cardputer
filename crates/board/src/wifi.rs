@@ -18,7 +18,25 @@ pub fn strength(rssi: i8) -> u8 {
     ((i32::from(rssi) + 100) * 2).clamp(0, 100) as u8
 }
 
-/// Sorts a scan for the screen.
+/// How a saved network is asked to be joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Auth {
+    Open,
+    Protected,
+}
+
+/// A network that was saved with a password is joined only as a protected one, so that an open
+/// access point with the same name is never taken for it, now or after a restart.
+pub fn auth_for(password: &str) -> Auth {
+    if password.is_empty() {
+        Auth::Open
+    } else {
+        Auth::Protected
+    }
+}
+
+/// Sorts a scan for the screen. A name is protected when any access point of that name is, so an
+/// open twin with a stronger signal does not make the network look open.
 pub fn rank(found: Vec<Found>) -> Vec<Network> {
     let mut best: Vec<Found> = Vec::new();
     for net in found {
@@ -26,8 +44,13 @@ pub fn rank(found: Vec<Found>) -> Vec<Network> {
             continue;
         }
         match best.iter_mut().find(|known| known.name == net.name) {
-            Some(known) if net.rssi > known.rssi => *known = net,
-            Some(_) => {}
+            Some(known) => {
+                let secured = known.secured || net.secured;
+                if net.rssi > known.rssi {
+                    *known = net;
+                }
+                known.secured = secured;
+            }
             None => best.push(net),
         }
     }
@@ -52,6 +75,33 @@ mod tests {
             rssi,
             secured,
         }
+    }
+
+    #[test]
+    fn an_open_twin_does_not_make_a_protected_network_open_in_either_order() {
+        for (open, protected) in [(-40, -70), (-70, -40)] {
+            for flip in [false, true] {
+                let mut scan = vec![found("Dom", open, false), found("Dom", protected, true)];
+                if flip {
+                    scan.reverse();
+                }
+                let list = rank(scan);
+                assert_eq!(list.len(), 1);
+                assert!(
+                    list[0].secured,
+                    "open {open} protected {protected} flip {flip}"
+                );
+                assert_eq!(list[0].strength, strength(open.max(protected)));
+            }
+        }
+        assert!(!rank(vec![found("Cafe", -50, false), found("Cafe", -60, false)])[0].secured);
+    }
+
+    #[test]
+    fn a_saved_password_is_never_joined_as_open() {
+        assert_eq!(auth_for("secret"), Auth::Protected);
+        assert_eq!(auth_for(" "), Auth::Protected);
+        assert_eq!(auth_for(""), Auth::Open);
     }
 
     #[test]

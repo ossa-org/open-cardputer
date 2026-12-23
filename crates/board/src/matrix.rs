@@ -19,7 +19,7 @@ pub enum Event {
     Release(Position),
 }
 
-/// Reads one byte of the event register. 0 is an empty queue, 0x01..=0x50 a press and 0x81..=0xD0
+/// Reads one byte of the event register. 0 is an empty queue, 0x81..=0xD0 a press and 0x01..=0x50
 /// a release of the key `n - 1` counted by rows of ten. The chip is set to 7 rows by 8 columns, so
 /// anything outside that, such as a GPIO event, is not a key.
 pub fn decode(raw: u8) -> Option<Event> {

@@ -94,6 +94,8 @@ scripts/flash.sh --first
 
 Later updates are `scripts/flash.sh`, which keeps the Wi-Fi.
 
+The Wi-Fi password, and later the keys of the home, are stored on the device without encryption. Whoever holds the device can read them over USB. If you lose it, remove it in Open Home and change the Wi-Fi password. Before you give it away, erase its flash. [firmware/README.md](firmware/README.md#storage) says how.
+
 ## Contributing
 
 Contributions are welcome, also from people without a Cardputer. This draws every screen again into `docs/screens`, where the tests compare them:

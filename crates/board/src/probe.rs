@@ -63,8 +63,9 @@ fn address(target: &str) -> Result<(String, u16), &'static str> {
 }
 
 /// The answer to `mem`: the line of memory, and whether Wi-Fi is up. Public numbers only.
-pub fn memory(line: &str, wifi: bool) -> String {
-    format!("ok {line} wifi={}\n", if wifi { "up" } else { "down" })
+pub fn memory(line: &str, wifi: bool, failed: &[&str]) -> String {
+    let wifi = if wifi { "up" } else { "down" };
+    format!("ok {line} wifi={wifi} {}\n", failed_list(failed))
 }
 
 /// The answer to `tls`: the SHA-256 of the leaf certificate of that connection in hex, whether the
@@ -146,6 +147,33 @@ pub fn encode(pixels: &[u16], mut sink: impl FnMut(&[u8])) -> bool {
     true
 }
 
+/// Whether a password was typed over the line, so that the firmware does not keep it. The device
+/// answers to its keys and to the line the same way, but a password that came over the line is
+/// joined once and never stored.
+#[derive(Debug, Default)]
+pub struct Typed(bool);
+
+impl Typed {
+    /// Text was typed over the line while this screen showed.
+    pub fn typed(&mut self, screen: &str) {
+        if !may_show(screen) {
+            self.0 = true;
+        }
+    }
+
+    /// Whether the password of a join may be kept.
+    pub fn may_keep(&self) -> bool {
+        !self.0
+    }
+
+    /// Call after the wishes were granted: leaving the password screen ends the typing.
+    pub fn settle(&mut self, screen: &str) {
+        if may_show(screen) {
+            self.0 = false;
+        }
+    }
+}
+
 /// The picture that stands for a screen that must not leave.
 pub fn locked(sink: impl FnMut(&[u8])) {
     let grey = vec![LOCKED_PIXEL; WIDTH * HEIGHT];
@@ -153,8 +181,17 @@ pub fn locked(sink: impl FnMut(&[u8])) {
 }
 
 /// What a command is answered with, before the frame of a picture.
-pub fn hello() -> String {
-    format!("ok {MARKER} {WIDTH}x{HEIGHT}\n")
+pub fn hello(failed: &[&str]) -> String {
+    format!("ok {MARKER} {WIDTH}x{HEIGHT} {}\n", failed_list(failed))
+}
+
+/// `failed=none`, or `failed=` with the names of the parts that did not start.
+pub fn failed_list(failed: &[&str]) -> String {
+    if failed.is_empty() {
+        "failed=none".to_owned()
+    } else {
+        format!("failed={}", failed.join(","))
+    }
 }
 
 #[cfg(test)]
@@ -194,11 +231,31 @@ mod tests {
     }
 
     #[test]
+    fn a_password_typed_over_the_line_is_not_kept_until_the_screen_is_left() {
+        let mut typed = Typed::default();
+        assert!(typed.may_keep());
+        typed.typed("room");
+        assert!(typed.may_keep());
+        typed.typed("password");
+        assert!(!typed.may_keep());
+        typed.settle("password");
+        assert!(!typed.may_keep());
+        typed.settle("networks");
+        assert!(typed.may_keep());
+    }
+
+    #[test]
     fn mem_is_asked_alone_and_answers_with_wifi() {
         assert_eq!(parse("mem"), Ok(Command::Mem));
         assert!(parse("mem 1").is_err());
-        assert_eq!(memory("mem free=1", true), "ok mem free=1 wifi=up\n");
-        assert_eq!(memory("mem free=1", false), "ok mem free=1 wifi=down\n");
+        assert_eq!(
+            memory("mem free=1", true, &[]),
+            "ok mem free=1 wifi=up failed=none\n"
+        );
+        assert_eq!(
+            memory("mem free=1", false, &["keys", "lcd"]),
+            "ok mem free=1 wifi=down failed=keys,lcd\n"
+        );
     }
 
     fn frame(pixels: &[u16]) -> Vec<u8> {
@@ -336,6 +393,10 @@ mod tests {
 
     #[test]
     fn the_hello_names_the_marker_and_the_size() {
-        assert_eq!(hello(), "ok open-cardputer-probe 240x135\n");
+        assert_eq!(hello(&[]), "ok open-cardputer-probe 240x135 failed=none\n");
+        assert_eq!(
+            hello(&["lcd"]),
+            "ok open-cardputer-probe 240x135 failed=lcd\n"
+        );
     }
 }

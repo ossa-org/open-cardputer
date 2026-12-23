@@ -48,7 +48,7 @@ The image is `dist/open-cardputer.bin` unless you name another. The first flash 
 
 It uses `espflash`, then `esptool`, then `uvx --from esptool esptool`, whichever is there first, and says what to do if none is. An update goes over USB and nowhere else: the program has no way to take code from the network.
 
-An image built with flash encryption is refused, whatever it is called, unless `OPEN_CARDPUTER_SECURE=burn-fuses-i-understand` is set. The script finds it by the partition table inside the image, where such a build marks a partition as encrypted. It cannot see an image that was made some other way, so flash only images that `scripts/build.sh` made.
+An image whose partition table marks a partition as encrypted is always refused, whatever it is called, because this program does not use flash encryption and flashing such an image could burn eFuses for good. The script reads the partition table inside the image. It cannot see an image that was made some other way, so flash only images that `scripts/build.sh` made. `build.sh` mounts the repository read-only, without `.git`, and can write only `dist/`.
 
 ## The test build
 
@@ -63,7 +63,7 @@ scripts/probe.py --port PORT mem
 scripts/probe.py --port PORT tls home.local:8443
 ```
 
-`mem` tells the line of memory (free, largest, lowest, what each stack has left) and whether Wi-Fi is up, so ask it before and after joining. `tls` tells the SHA-256 of the leaf certificate of that very connection, whether the chain was trusted, and the same line of memory while the connection is open. The probe never gives out a key, a token or a Wi-Fi password: the picture of the screen where a password is typed is a grey one, and keys typed over the line are not stored. `python3 -I scripts/test_probe.py` tests the script without a port.
+`mem` tells the line of memory (free, largest, lowest, what each stack has left) and whether Wi-Fi is up, so ask it before and after joining. `tls` tells the SHA-256 of the leaf certificate of that very connection, whether the chain was trusted, and the same line of memory while the connection is open. `ping` and `mem` end with `failed=none`, or `failed=` and the names of the parts that did not start (`lcd`, `light`, `keys`, `battery`, `probe`). A part that fails is logged and left out and the device stays up, and the panel, if it works, shows an orange bar at the top and a square at the bottom for each one. Keys and text sent over the line go the same way as the keys of the device, so the probe can scan, join and walk through everything. The probe never gives out a key, a token or a Wi-Fi password: the picture of the screen where a password is typed is a grey one, and **a password typed over the line is used for that join and never stored**, so after a restart the device does not rejoin that network. Type the password on the device to keep it. The test build writes no log, so that nothing lands inside a picture; ask `mem` instead. `python3 -I scripts/test_probe.py` tests the script without a port.
 
 ## Memory and threads
 
@@ -75,6 +75,11 @@ scripts/probe.py --port PORT tls home.local:8443
 
 The face is not `Send`, so it lives on `ui`. The task watchdog is 15 seconds and watches `ui`. The log line is `mem free=.. largest=.. lowest=.. ui=.. net=.. main=..`.
 
-## Encrypted storage
+## Storage
 
-By default the Wi-Fi password and the keys are in NVS, which is not encrypted, and the flash is not. `scripts/build.sh --secure` builds an image with encrypted NVS and flash encryption in development mode (`sdkconfig.secure`, `partitions.secure.csv`, cargo feature `secure-nvs`). Its image goes to `secure/`, never to `dist/`. Flashing it **burns eFuses and cannot be undone**, so both `build.sh` and `flash.sh` refuse unless `OPEN_CARDPUTER_SECURE=burn-fuses-i-understand` is set, and no normal flash does any of it. This step was built but never run on a device.
+The Wi-Fi password, and later the keys of the home, are kept in NVS, which is **not encrypted**, and neither is the flash. Whoever holds the device can read them over USB with a cable and `esptool`. Flash encryption in development mode would not stop that either: only release mode together with Secure Boot would, and it cannot be undone, so this firmware does not use it.
+
+- A lost device: remove it in Open Home, and change the password of the Wi-Fi.
+- Before you give a device away or sell it: erase all of its flash, with the device in download mode, `esptool.py --chip esp32s3 --port PORT erase_flash` (or `uvx --from esptool esptool --chip esp32s3 --port PORT erase_flash`). Then the factory backup or a new first flash is needed to use it again.
+- Forget on the device erases the pages of NVS, not only the keys, and keeps the brightness.
+- A saved network that has a password is joined only as a protected network, so an open access point with the same name is not taken for it. A scan lists a name as protected when any access point with that name is.

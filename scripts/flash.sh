@@ -6,8 +6,8 @@
 #
 # An update leaves NVS alone (0x9000 to 0xF000), so the Wi-Fi and the pairing stay. --first writes
 # all of the flash and so ERASES them. Back up the factory flash before the first flash (README.md).
-# An image built with flash encryption is refused unless OPEN_CARDPUTER_SECURE is set, because
-# flashing it burns eFuses.
+# An image whose partition table says that a partition is encrypted is always refused: this program
+# does not use flash encryption, and flashing such an image could burn eFuses for good.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,9 +19,8 @@ port="${2:-}"
 [ -f "$image" ] || { echo "no image at $image: run scripts/build.sh first" >&2; exit 2; }
 
 kind="$(python3 -I "$ROOT/scripts/image.py" info "$image")" || exit 2
-if [ "$kind" = encrypted ] && [ "${OPEN_CARDPUTER_SECURE:-}" != "burn-fuses-i-understand" ]; then
-  echo "refused: $image was built with flash encryption, and flashing it burns eFuses for good." >&2
-  echo "Read firmware/README.md, then set OPEN_CARDPUTER_SECURE=burn-fuses-i-understand." >&2
+if [ "$kind" = encrypted ]; then
+  echo "refused: $image was built with flash encryption, and flashing it could burn eFuses for good." >&2
   exit 3
 fi
 
@@ -54,7 +53,8 @@ fi
 if [ "${#tool[@]}" -gt 0 ]; then
   args=(--chip esp32s3)
   [ -n "$port" ] && args+=(--port "$port")
-  exec "${tool[@]}" "${args[@]}" write_flash "${pairs[@]}"
+  "${tool[@]}" "${args[@]}" write_flash "${pairs[@]}"
+  exit 0
 fi
 
 cat >&2 <<EOF
