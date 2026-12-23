@@ -54,6 +54,7 @@ pub(crate) enum Command {
     Pair(String),
     Cancel,
     Act(Act),
+    Warm,
     Forget,
     Words {
         language: String,
@@ -84,6 +85,11 @@ pub(crate) enum Heard {
     Lost,
     Unpaired,
     Stranger,
+    Done {
+        plugin: String,
+        thing: String,
+        what: String,
+    },
     Refused {
         plugin: String,
         thing: String,
@@ -116,6 +122,7 @@ pub struct Home {
     listing: bool,
     owed: Vec<Command>,
     refused: Vec<(String, String, String)>,
+    warmed: Option<u64>,
 }
 
 /// The threads of the network: the one of requests and the one of the stream. Hand each to a thread
@@ -167,6 +174,7 @@ impl Workers {
 const BACKLOG: usize = 1;
 const COMMANDS: usize = 16;
 const REFUSED: usize = 64;
+const WARM: u64 = 5000;
 
 impl Home {
     /// Makes the two sides. Nothing goes on the network until [`Home::online`].
@@ -199,6 +207,7 @@ impl Home {
             listing: false,
             owed: Vec::new(),
             refused: Vec::new(),
+            warmed: None,
         };
         (
             home,
@@ -274,6 +283,14 @@ impl Home {
         }
     }
 
+    /// A person has pressed a key, so something may be asked soon. The connection of requests is
+    /// opened now, and what is asked does not wait for a handshake. Call it for every key.
+    pub fn warm(&mut self, now: u64) {
+        if self.warmed.is_none_or(|at| now >= at + WARM) && self.give(Command::Warm, false) {
+            self.warmed = Some(now);
+        }
+    }
+
     /// Takes the wishes of the face that are for the home: pairing, acts and forgetting. Any other
     /// wish comes back for the platform to do.
     pub fn wish(&mut self, wish: Wish) -> Option<Wish> {
@@ -320,14 +337,14 @@ impl Home {
         let mut rest = Vec::new();
         self.flush();
         for (plugin, thing, what) in std::mem::take(&mut self.refused) {
-            face.hear(
-                News::Refused {
-                    plugin,
-                    thing,
-                    what,
-                },
-                now,
-            );
+            let news = News::Refused {
+                plugin,
+                thing,
+                what,
+            };
+            for wish in face.hear(news, now) {
+                rest.extend(self.wish(wish));
+            }
         }
         while let Ok(heard) = self.heard.try_recv() {
             for wish in self.hear(face, heard, now) {
@@ -396,6 +413,15 @@ impl Home {
             Heard::Lost => News::Lost,
             Heard::Unpaired => News::Unpaired,
             Heard::Stranger => News::Stranger,
+            Heard::Done {
+                plugin,
+                thing,
+                what,
+            } => News::Done {
+                plugin,
+                thing,
+                what,
+            },
             Heard::Refused {
                 plugin,
                 thing,

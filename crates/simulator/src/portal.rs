@@ -70,7 +70,26 @@ impl Portal {
     }
 
     fn act(&mut self, plugin: &str, id: &str, action: Do, now: u64) {
-        let Some(found) = self.find(plugin, id) else {
+        let what = match &action {
+            Do::Write { property, .. } => property.clone(),
+            Do::Call { action, .. } => action.clone(),
+        };
+        let (plugin, thing_id) = (plugin.to_owned(), id.to_owned());
+        if self.find(&plugin, id).is_none() {
+            let refused = News::Refused {
+                plugin,
+                thing: thing_id,
+                what,
+            };
+            return self.say(now + 200, refused);
+        }
+        let done = News::Done {
+            plugin: plugin.clone(),
+            thing: thing_id,
+            what,
+        };
+        self.say(now + 200, done);
+        let Some(found) = self.find(&plugin, id) else {
             return;
         };
         match action {
@@ -192,7 +211,7 @@ mod tests {
         };
         portal.wish(Wish::Act(unknown), 0);
         assert!(
-            matches!(portal.due(300).as_slice(), [News::Thing(t)] if t.title.as_ref() == "Robot")
+            matches!(portal.due(300).as_slice(), [News::Done { .. }, News::Done { .. }, News::Refused { .. }, News::Thing(t)] if t.title.as_ref() == "Robot")
         );
         let plug = Act {
             plugin: "plugs".into(),
@@ -203,7 +222,9 @@ mod tests {
             },
         };
         portal.wish(Wish::Act(plug), 400);
-        assert!(matches!(portal.due(700).as_slice(), [News::Thing(t)] if !t.is_on()));
+        assert!(
+            matches!(portal.due(700).as_slice(), [News::Done { .. }, News::Thing(t)] if !t.is_on())
+        );
         portal.wish(Wish::Brightness(30), 800);
         portal.wish(Wish::Forget, 800);
         assert!(matches!(portal.due(2000).as_slice(), [News::Networks(_)]));

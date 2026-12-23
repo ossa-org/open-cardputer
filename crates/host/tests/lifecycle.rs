@@ -738,3 +738,45 @@ fn a_short_loss_of_the_wifi_while_many_commands_wait_still_brings_a_new_stream()
         portal.seen_of("/api/changes").len() > before
     });
 }
+
+#[test]
+fn a_key_opens_the_connection_and_quick_changes_end_with_the_last_one() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    rig.for_a_while(12_000);
+    let level = |rig: &Rig| {
+        rig.face
+            .current()
+            .and_then(|thing| thing.number("brightness"))
+    };
+    let before = portal.connections();
+    for _ in 0..30 {
+        if rig
+            .face
+            .current()
+            .is_some_and(|thing| &*thing.title == "Kitchen")
+        {
+            break;
+        }
+        rig.press(Key::Down);
+    }
+    rig.until("a connection before anything is asked", 10, |_| {
+        portal.connections() > before
+    });
+    assert!(portal.seen_of("/api/act").is_empty());
+    portal.state().slow_acts = 300;
+    for _ in 0..12 {
+        rig.press(Key::Left);
+        rig.for_a_while(50);
+    }
+    let shown = level(&rig).expect("a level");
+    rig.until("the last level", 10, |_| {
+        portal.seen_of("/api/act").last().is_some_and(|seen| {
+            serde_json::from_str::<serde_json::Value>(&seen.body)
+                .is_ok_and(|body| body["do"]["write"]["value"].as_f64() == Some(shown))
+        })
+    });
+    assert!(portal.seen_of("/api/act").len() < 12);
+    assert_eq!(level(&rig), Some(shown));
+    assert_eq!(shown, 1.0);
+}

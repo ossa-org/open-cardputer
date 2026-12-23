@@ -8,6 +8,7 @@ pub struct Rig {
     pub face: Face,
     pub now: u64,
     pub wishes: Vec<Wish>,
+    pub answers: bool,
 }
 
 impl Rig {
@@ -16,13 +17,50 @@ impl Rig {
             face: demo::face(Language::En),
             now: 10_000,
             wishes: Vec::new(),
+            answers: true,
         }
+    }
+
+    /// A home that says nothing by itself, so that a test decides when it answers.
+    pub fn slow() -> Self {
+        Self {
+            answers: false,
+            ..Self::home()
+        }
+    }
+
+    pub fn done(&mut self, thing: &str, what: &str) -> Vec<Wish> {
+        self.hear(News::Done {
+            plugin: "hue".into(),
+            thing: thing.into(),
+            what: what.into(),
+        })
+    }
+
+    fn answered(&mut self, mut wishes: Vec<Wish>) -> Vec<Wish> {
+        let mut at = 0;
+        while self.answers && at < wishes.len() {
+            if let Wish::Act(act) = &wishes[at] {
+                let what = match &act.action {
+                    Do::Write { property, .. } => property.clone(),
+                    Do::Call { action, .. } => action.clone(),
+                };
+                let done = News::Done {
+                    plugin: act.plugin.clone(),
+                    thing: act.thing.clone(),
+                    what,
+                };
+                wishes.extend(self.face.hear(done, self.now));
+            }
+            at += 1;
+        }
+        self.wishes.extend(wishes.clone());
+        wishes
     }
 
     pub fn press(&mut self, key: Key) -> Vec<Wish> {
         let wishes = self.face.press(key, self.now);
-        self.wishes.extend(wishes.clone());
-        wishes
+        self.answered(wishes)
     }
 
     pub fn keys(&mut self, keys: &[Key]) {
@@ -40,8 +78,7 @@ impl Rig {
     pub fn wait(&mut self, millis: u64) -> Vec<Wish> {
         self.now += millis;
         let wishes = self.face.tick(self.now);
-        self.wishes.extend(wishes.clone());
-        wishes
+        self.answered(wishes)
     }
 
     pub fn hear(&mut self, news: News) -> Vec<Wish> {

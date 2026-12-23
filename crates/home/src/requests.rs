@@ -20,7 +20,7 @@ use crate::words;
 const READS: usize = 4;
 const READ_AGAIN: Duration = Duration::from_millis(50);
 const PAUSE: u64 = 2000;
-const IDLE: u64 = 5000;
+const IDLE: u64 = 20_000;
 const LIVED: u64 = 30_000;
 const SEARCH_AGAIN: u64 = 10_000;
 const FIRST: u64 = 1000;
@@ -205,7 +205,7 @@ impl Requests {
         }
     }
 
-    /// Lets the connection of requests go after a few seconds without a request, so its TLS is free
+    /// Lets the connection of requests go when nobody has touched the device for a while, so its TLS is free
     /// at rest. The next request opens a new one, and that one is checked like every new one.
     fn rest(&mut self) {
         if self.link.is_some()
@@ -252,6 +252,7 @@ impl Requests {
                 }
             }
             Command::Act(act) => self.act(&act),
+            Command::Warm => self.warm(),
             Command::Forget => self.forget(),
             Command::Words { language, wanted } => self.words(&language, &wanted),
         }
@@ -774,6 +775,24 @@ impl Requests {
         Err(last)
     }
 
+    /// Opens the connection of requests before it is needed, and checks it like every new one. A
+    /// failure is left to the request that comes after it.
+    fn warm(&mut self) {
+        if !matches!(self.mode, Mode::Connected) {
+            return;
+        }
+        let Some((home, _)) = self.kept.clone() else {
+            return;
+        };
+        let ready = self.ensure_link().and_then(|()| match self.link.as_mut() {
+            Some(link) => link.vouch(&self.env, &home),
+            None => Ok(()),
+        });
+        if ready.is_err() {
+            self.link = None;
+        }
+    }
+
     fn act(&mut self, act: &Act) {
         let what = match &act.action {
             Do::Write { property, .. } => property.clone(),
@@ -793,7 +812,11 @@ impl Requests {
             return refused(self);
         }
         match self.authed("POST", "/api/act", Some(&body), false) {
-            Ok((status, _)) if (200..300).contains(&status) => {}
+            Ok((status, _)) if (200..300).contains(&status) => self.tell(Heard::Done {
+                plugin: act.plugin.clone(),
+                thing: act.thing.clone(),
+                what,
+            }),
             _ => refused(self),
         }
     }

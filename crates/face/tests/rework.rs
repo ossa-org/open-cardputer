@@ -169,7 +169,7 @@ fn more_actions_and_choices_than_the_limit_are_left_out() {
 
 #[test]
 fn a_late_refusal_brings_the_old_value_back() {
-    let mut rig = Rig::home();
+    let mut rig = Rig::slow();
     rig.go_to("Living room");
     rig.press(Key::Right);
     assert_eq!(rig.thing("Living room").number("brightness"), Some(80.0));
@@ -184,7 +184,7 @@ fn a_late_refusal_brings_the_old_value_back() {
 
 #[test]
 fn an_act_without_an_answer_does_not_stay_shown_for_ever() {
-    let mut rig = Rig::home();
+    let mut rig = Rig::slow();
     rig.go_to("Living room");
     rig.press(Key::Right);
     rig.wait(2100);

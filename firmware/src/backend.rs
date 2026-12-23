@@ -41,6 +41,11 @@ mod behind {
         pub fn offline(&mut self) {
             self.home.offline();
         }
+
+        /// A key was pressed, so something may be asked soon.
+        pub fn warm(&mut self, now: u64) {
+            self.home.warm(now);
+        }
     }
 }
 
@@ -99,6 +104,8 @@ mod behind {
         pub fn online(&mut self, _address: Ipv4Addr, _now: u64) {}
 
         pub fn offline(&mut self) {}
+
+        pub fn warm(&mut self, _now: u64) {}
     }
 }
 

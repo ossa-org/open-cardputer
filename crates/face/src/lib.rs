@@ -10,6 +10,7 @@ mod facet;
 mod icons;
 mod look;
 mod model;
+mod outbox;
 mod text;
 mod words;
 

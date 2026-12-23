@@ -169,6 +169,7 @@ impl Rig {
 
     pub fn press(&mut self, key: Key) {
         let now = self.now();
+        self.home.warm(now);
         let wishes = self.face.press(key, now);
         self.pass(wishes);
     }

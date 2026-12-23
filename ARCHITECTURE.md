@@ -15,13 +15,13 @@ Open Cardputer is a remote for Open Home. The device is an ESP32-S3 with 512 KB 
 
 `now` is in milliseconds, from any start. A wish is one of `Scan`, `Join { ssid, password }`, `Pair { home }`, `Act(Act)`, `Forget` and `Brightness(percent)`. An `Act` has the shape of an act of the Open Home protocol, and a test reads it with the SDK.
 
-`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Online`, `Searching`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `ListBegin`, `ListItem`, `ListEnd`, `ListAbort`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others. A list that comes thing by thing is `ListBegin`, a `ListItem` for each and `ListEnd`: the old things stay until the end, and `ListEnd` drops those that were not told again, keeps the holds and the place of the person, and a `ListAbort` leaves the old things as they were. `Things` takes a whole list at once, for the simulator and the tests.
+`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Online`, `Searching`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `ListBegin`, `ListItem`, `ListEnd`, `ListAbort`, `Thing`, `Gone`, `Lost`, `Done`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others. A list that comes thing by thing is `ListBegin`, a `ListItem` for each and `ListEnd`: the old things stay until the end, and `ListEnd` drops those that were not told again, keeps the holds and the place of the person, and a `ListAbort` leaves the old things as they were. `Things` takes a whole list at once, for the simulator and the tests.
 
 A runtime with Wi-Fi and TLS has to bring:
 
 - the Wi-Fi: scanning, joining and the password kept in flash
 - the connection to the portal over TLS, finding homes, pairing with a key, and the reconnect that ends in `Lost`
-- the stream of things as JSON, one `Thing` at a time, and `Refused` for an act that failed
+- the stream of things as JSON, one `Thing` at a time, and for every act an answer: `Done`, or `Refused` when it failed
 - the language, the degrees and the brightness of the person as `Settings`, and the texts of plugins in that language as `Words`
 - the battery, the keys with their repeat, and the screen with its backlight
 
@@ -70,7 +70,7 @@ The face thread never waits: `Home` sends with `try_send`. A command that is sta
 
 One thing fills the screen. The facets of a thing are chosen from its meanings and schemas and not from its name: status, level with on and off, actions with a choice, colour, warmth, writable choices, writable numbers, actions without input, readings and the battery. Tab goes to the next facet. A status with the tone `warning` fills the screen orange and comes first. `weather.sky` and `weather.days` draw the sky and the next days. The device itself is the last card: battery, brightness and disconnect, which asks for OK twice.
 
-A change is shown at once and sent. While a key is held at most five changes a second go out, and the last always does. News of a thing, one or a whole list, does not undo the change for two seconds, and then the last value that the home told is shown. A change that nobody answers is taken back after ten seconds, and a refusal takes it back however late it comes. A level or a number that a schema does not bound, or bounds the wrong way, is not changed, and an integer only gets whole numbers.
+A change is shown at once and sent. Each thing has one act on its way at a time (`outbox.rs`), and the next one leaves when the home has answered, at most five values of a property in a second. A newer value takes the place of the one that waits, so a slow room is never asked for a line of old values, and the last one always goes out. News of a thing, one or a whole list, does not undo a change until the home has answered it and two seconds have passed, and then the last value that the home told is shown. The colour is held for as long as the palette is open. A change that nobody answers is taken back after ten seconds, and a refusal takes it back unless a newer value is behind it. A level or a number that a schema does not bound, or bounds the wrong way, is not changed, and an integer only gets whole numbers.
 
 ## Limits
 

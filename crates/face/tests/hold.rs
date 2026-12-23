@@ -88,3 +88,90 @@ fn a_gone_thing_drops_its_holds() {
     });
     assert!(rig.wait(3000).is_empty());
 }
+
+#[test]
+fn a_slow_room_gets_the_first_and_the_newest_level_and_the_screen_never_goes_back() {
+    let mut rig = Rig::slow();
+    rig.go_to("Living room");
+    let mut sent = writes(&rig.press(Key::Left));
+    for step in 1..=40_u32 {
+        rig.now += 100;
+        rig.press(Key::Left);
+        let shown = rig.thing("Living room").number("brightness");
+        if step.is_multiple_of(10) {
+            let before = sent.last().unwrap().2.as_u64().unwrap();
+            rig.hear(level_news(u32::try_from(before).unwrap()));
+            sent.extend(writes(&rig.done("room-Living room", "brightness")));
+        }
+        sent.extend(writes(&rig.wait(0)));
+        assert_eq!(rig.thing("Living room").number("brightness"), shown);
+    }
+    rig.wait(900);
+    sent.extend(writes(&rig.done("room-Living room", "brightness")));
+    assert!(sent.len() <= 6, "sent {}", sent.len());
+    assert_eq!(sent.last().unwrap().2, json!(1));
+}
+
+#[test]
+fn a_lamp_that_was_switched_off_stays_off_until_the_home_has_answered() {
+    let mut rig = Rig::slow();
+    rig.go_to("Living room");
+    rig.press(Key::Ok);
+    for _ in 0..8 {
+        rig.wait(1000);
+        rig.hear(level_news(70));
+        assert!(!rig.thing("Living room").is_on());
+    }
+    rig.done("room-Living room", "on");
+    rig.wait(1000);
+    assert!(!rig.thing("Living room").is_on());
+    rig.wait(1100);
+    assert!(rig.thing("Living room").is_on(), "the home knows better");
+}
+
+#[test]
+fn a_refusal_of_an_older_value_does_not_undo_the_newer_one() {
+    let mut rig = Rig::slow();
+    rig.go_to("Living room");
+    rig.press(Key::Right);
+    rig.wait(300);
+    rig.press(Key::Right);
+    let next = rig.hear(News::Refused {
+        plugin: "hue".into(),
+        thing: "room-Living room".into(),
+        what: "brightness".into(),
+    });
+    assert_eq!(writes(&next)[0].2, json!(90));
+    assert_eq!(rig.thing("Living room").number("brightness"), Some(90.0));
+}
+
+fn sofa_news(hue: u32, saturation: u32) -> News {
+    News::Thing(Thing::parse(&demo::sofa(Some((hue, saturation)))).unwrap())
+}
+
+#[test]
+fn a_colour_is_not_moved_under_the_hand_while_the_palette_is_open() {
+    let mut rig = Rig::home();
+    rig.hear(sofa_news(120, 80));
+    rig.go_to("Sofa");
+    rig.press(Key::Tab);
+    rig.press(Key::Ok);
+    assert_eq!(rig.face.screen(), "palette");
+    let hue = |sent: &[(String, String, serde_json::Value)]| sent[0].2["hue"].as_i64().unwrap();
+    let start = hue(&writes(&rig.press(Key::Right)));
+    for step in 1..=4 {
+        rig.wait(1500);
+        rig.hear(sofa_news(200, 40));
+        rig.wait(1500);
+        assert_eq!(
+            hue(&writes(&rig.press(Key::Right))),
+            (start + 6 * step) % 360
+        );
+    }
+    rig.hear(sofa_news(200, 40));
+    rig.press(Key::Ok);
+    rig.wait(2100);
+    rig.press(Key::Ok);
+    rig.wait(300);
+    assert_eq!(hue(&writes(&rig.press(Key::Right))), 206);
+}
