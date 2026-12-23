@@ -15,6 +15,7 @@ use crate::raw;
 
 const NAMESPACE: &str = "cardputer";
 const LONGEST: usize = 512;
+const WIPES: usize = 3;
 
 /// Opens the partition of NVS.
 pub fn take() -> Result<EspDefaultNvsPartition, EspError> {
@@ -110,7 +111,8 @@ impl Store {
     /// that no old text is left in flash. The numbers named in `numbers` and the texts named in
     /// `texts`, such as the brightness and the Wi-Fi network, are written back. A cut of the power
     /// after the erase and before the write back loses them and leaves an empty NVS that the next
-    /// start opens, since an empty partition is made again by [`take`]. The lock is held for the
+    /// start opens, since an empty partition is made again by [`take`]. An erase that fails is tried
+    /// again, and when it never works the store goes on with what it has and the error is given. The lock is held for the
     /// whole of it, so nothing else of the program writes meanwhile.
     pub fn wipe(&self, numbers: &[&str], texts: &[&str]) -> Result<(), EspError> {
         let mut guard = self.lock();
@@ -130,8 +132,12 @@ impl Store {
             })
             .collect();
         drop(guard.take());
-        if let Some(error) = EspError::from(raw::erase_nvs()) {
-            return Err(error);
+        let mut erased = raw::erase_nvs();
+        for _ in 1..WIPES {
+            if erased == 0 {
+                break;
+            }
+            erased = raw::erase_nvs();
         }
         let nvs = EspNvs::new(self.0.partition.clone(), NAMESPACE, true)?;
         for (key, value) in kept_numbers {
@@ -141,6 +147,6 @@ impl Store {
             let _ = nvs.set_str(key, value);
         }
         *guard = Some(nvs);
-        Ok(())
+        EspError::from(erased).map_or(Ok(()), Err)
     }
 }

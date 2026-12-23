@@ -17,6 +17,8 @@ use crate::runtime::{Command, Heard, Inbox};
 use crate::stream::{Ended, Follow, Orders, Why, push};
 use crate::words;
 
+const READS: usize = 4;
+const READ_AGAIN: Duration = Duration::from_millis(50);
 const PAUSE: u64 = 2000;
 const IDLE: u64 = 5000;
 const LIVED: u64 = 30_000;
@@ -32,7 +34,15 @@ struct Kept {
     target: Target,
 }
 
+/// What a slot holds. A read that fails is tried again, because a store that is busy for a moment must
+/// not look like a device that was never paired.
 fn read(ports: &Ports, slot: Slot) -> Option<Vec<u8>> {
+    for _ in 1..READS {
+        if let Ok(kept) = ports.store.read(slot) {
+            return kept;
+        }
+        std::thread::sleep(READ_AGAIN);
+    }
     ports.store.read(slot).ok().flatten()
 }
 

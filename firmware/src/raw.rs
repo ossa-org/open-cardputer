@@ -109,10 +109,8 @@ pub fn erase_nvs() -> i32 {
             return closed;
         }
         let erased = sys::nvs_flash_erase();
-        if erased != 0 {
-            return erased;
-        }
-        sys::nvs_flash_init()
+        let ready = sys::nvs_flash_init();
+        if erased == 0 { ready } else { erased }
     }
 }
 

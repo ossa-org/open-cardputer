@@ -32,6 +32,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 pub struct MemoryStore {
     slots: Mutex<BTreeMap<&'static str, Vec<u8>>>,
     refusing: Mutex<usize>,
+    unreadable: Mutex<usize>,
     swept: Mutex<Vec<usize>>,
 }
 
@@ -54,10 +55,26 @@ impl MemoryStore {
             *left = count;
         }
     }
+
+    /// Makes the next `count` reads fail, like a store that is busy for a while.
+    pub fn refuse_reads(&self, count: usize) {
+        if let Ok(mut left) = self.unreadable.lock() {
+            *left = count;
+        }
+    }
 }
 
 impl Store for MemoryStore {
     fn read(&self, slot: Slot) -> io::Result<Option<Vec<u8>>> {
+        let mut left = self
+            .unreadable
+            .lock()
+            .map_err(|_| io::Error::other("lock"))?;
+        if *left > 0 {
+            *left -= 1;
+            return Err(io::Error::other("busy"));
+        }
+        drop(left);
         let slots = self.slots.lock().map_err(|_| io::Error::other("lock"))?;
         Ok(slots.get(name(slot)).cloned())
     }

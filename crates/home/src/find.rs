@@ -44,7 +44,8 @@ fn probe(env: &Env, host: Ipv4Addr) -> Option<Found> {
     })
 }
 
-/// Asks the network of `own`, and stops early when `cancelled` says so.
+/// Asks the network of `own`, and stops early when `cancelled` says so. When there is no memory for a
+/// thread of its own, the calling thread asks.
 pub(crate) fn search(
     env: &Env,
     own: Ipv4Addr,
@@ -74,11 +75,16 @@ pub(crate) fn search(
         }
     };
     thread::scope(|scope| {
+        let mut started = 0;
         for number in 0..env.config.parallel.max(1) {
-            let _ = Builder::new()
+            let thread = Builder::new()
                 .name(format!("home-search-{number}"))
                 .stack_size(env.config.search_stack)
                 .spawn_scoped(scope, work);
+            started += usize::from(thread.is_ok());
+        }
+        if started == 0 {
+            work();
         }
     });
     let mut list = found.into_inner().unwrap_or_default();

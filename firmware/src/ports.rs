@@ -111,7 +111,10 @@ impl Store for Keeper {
     }
 
     fn sweep(&self) -> io::Result<()> {
-        self.0.wipe(&KEEP_NUMBERS, &KEEP_TEXTS).map_err(failed)
+        self.0.wipe(&KEEP_NUMBERS, &KEEP_TEXTS).map_err(|error| {
+            log::error!("the pages of the store were not erased: {error}");
+            failed(error)
+        })
     }
 }
 

@@ -5,23 +5,28 @@
 //! the bytes back. A caller that arrives while the gate is shut waits, so it never fails and never
 //! gets a byte from the other source.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-/// Whether the radio is on.
+/// Whether the radio is on, and how often it went off.
 #[derive(Debug, Default)]
 pub struct Gate {
     open: AtomicBool,
+    shut: AtomicU32,
 }
 
 impl Gate {
     pub const fn new() -> Self {
         Self {
             open: AtomicBool::new(false),
+            shut: AtomicU32::new(0),
         }
     }
 
     /// The radio is on, or off again.
     pub fn set(&self, open: bool) {
+        if !open {
+            self.shut.fetch_add(1, Ordering::SeqCst);
+        }
         self.open.store(open, Ordering::SeqCst);
     }
 
@@ -39,9 +44,10 @@ impl Gate {
         mut wait: impl FnMut(),
     ) {
         loop {
+            let shut = self.shut.load(Ordering::SeqCst);
             if self.is_open() {
                 source(bytes);
-                if self.is_open() {
+                if self.is_open() && self.shut.load(Ordering::SeqCst) == shut {
                     return;
                 }
                 bytes.fill(0);
@@ -103,6 +109,27 @@ mod tests {
         );
         assert_eq!(round.get(), 2);
         assert_eq!(before.get(), [0, 0], "the first draw was wiped");
+        assert_eq!(bytes, [2; 4], "only the second draw is kept");
+    }
+
+    #[test]
+    fn bytes_drawn_while_the_radio_went_off_and_on_again_are_drawn_again() {
+        let gate = Gate::new();
+        gate.set(true);
+        let round = Cell::new(0u8);
+        let mut bytes = [0u8; 4];
+        gate.fill(
+            &mut bytes,
+            |bytes| {
+                round.set(round.get() + 1);
+                bytes.fill(round.get());
+                if round.get() == 1 {
+                    gate.set(false);
+                    gate.set(true);
+                }
+            },
+            || {},
+        );
         assert_eq!(bytes, [2; 4], "only the second draw is kept");
     }
 
