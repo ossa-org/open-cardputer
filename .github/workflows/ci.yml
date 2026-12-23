@@ -55,6 +55,8 @@ jobs:
           persist-credentials: false
       - run: python3 -I scripts/test_probe.py
       - run: python3 -I scripts/test_flash.py
+      - name: Check the licences
+        run: python3 -I scripts/licenses.py --check
       - run: scripts/build.sh --check
       - run: scripts/build.sh
       - run: scripts/build.sh --probe

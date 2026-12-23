@@ -3,4 +3,5 @@
 *.ttf binary
 *.otf binary
 Cargo.lock linguist-generated
+THIRD-PARTY-LICENSES.txt linguist-generated
 docs/design/mockup.html linguist-documentation
