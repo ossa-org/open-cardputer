@@ -64,6 +64,7 @@ pub(crate) enum Command {
 /// What the workers tell the face side. All of it is owned and `Send`.
 #[derive(Debug)]
 pub(crate) enum Heard {
+    Searching,
     Homes(Vec<(String, String)>),
     Code(String),
     Paired,
@@ -346,6 +347,7 @@ impl Home {
                     .map(|(id, name)| Found { id, name })
                     .collect(),
             ),
+            Heard::Searching => News::Searching,
             Heard::Code(code) => News::Code(code),
             Heard::Paired => News::Paired,
             Heard::Settings {

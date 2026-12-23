@@ -34,7 +34,7 @@ fn lamp(on: bool) -> Thing {
 }
 
 fn news(which: u64) -> News {
-    match which % 23 {
+    match which % 24 {
         0 => News::Networks(vec![network("Attic"), network("Garden")]),
         1 => News::Networks(Vec::new()),
         2 => News::Joining("Attic".into()),
@@ -58,6 +58,7 @@ fn news(which: u64) -> News {
         },
         15 => News::Unpaired,
         16 => News::Stranger,
+        23 => News::Searching,
         17 => News::ListBegin,
         18 => News::ListItem(lamp(true)),
         19 => News::ListEnd,

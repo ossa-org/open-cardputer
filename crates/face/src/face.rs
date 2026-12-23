@@ -72,6 +72,7 @@ pub enum News {
     Joining(String),
     JoinFailed,
     Online,
+    Searching,
     Homes(Vec<Home>),
     Waiting,
     Code(String),
@@ -204,6 +205,7 @@ enum Screen {
         failed: bool,
     },
     Joining(String),
+    Searching,
     Homes {
         list: Vec<Home>,
         selected: usize,
@@ -531,6 +533,7 @@ impl Face {
             Screen::Networks { .. } => "networks",
             Screen::Password { .. } => "password",
             Screen::Joining(_) => "joining",
+            Screen::Searching => "searching",
             Screen::Homes { .. } => "homes",
             Screen::NoHome => "no-home",
             Screen::Address { .. } => "address",
@@ -708,6 +711,12 @@ impl State {
                     self.screen = Screen::Connecting;
                 }
             }
+            News::Searching => {
+                if self.in_setup() && !matches!(self.screen, Screen::Address { .. }) {
+                    self.dirty = true;
+                    self.screen = Screen::Searching;
+                }
+            }
             News::Homes(mut list) => {
                 self.dirty = true;
                 list.retain(|home| home.id.len() <= crate::model::MAX_TEXT);
@@ -749,7 +758,7 @@ impl State {
                 self.at = 0;
                 self.lost = false;
                 self.confirm = false;
-                self.screen = Screen::Connecting;
+                self.screen = Screen::Waiting;
             }
             News::Stranger => {
                 self.dirty = true;
@@ -1080,7 +1089,7 @@ impl State {
                     self.screen = Screen::Connecting;
                 }
             }
-            Screen::Waiting | Screen::Code(_) | Screen::NoWifi => {
+            Screen::Searching | Screen::Waiting | Screen::Code(_) | Screen::NoWifi => {
                 if key == Key::Esc {
                     self.screen = Screen::Scanning;
                     wishes.push(Wish::Scan);
@@ -1539,7 +1548,7 @@ impl State {
     fn paint(&self, pen: &mut Pen) {
         let words = &self.words;
         match &self.screen {
-            Screen::Connecting => pen.say(Icon::Off, words.t("Connecting"), "", Colour::SOFT),
+            Screen::Connecting => pen.say(Icon::Router, words.t("Connecting"), "", Colour::SOFT),
             Screen::Scanning => {
                 pen.say(Icon::Router, words.t("Looking for Wi-Fi"), "", Colour::SOFT)
             }
@@ -1574,6 +1583,12 @@ impl State {
             Screen::Joining(name) => {
                 pen.say(Icon::Router, words.t("Connecting"), name, Colour::SOFT)
             }
+            Screen::Searching => pen.say(
+                Icon::Router,
+                words.t("Looking for Open Home"),
+                "",
+                Colour::SOFT,
+            ),
             Screen::Homes { list, selected } => {
                 let rows: Vec<_> = list
                     .iter()

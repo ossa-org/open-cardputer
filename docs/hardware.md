@@ -73,12 +73,12 @@ On a Cardputer with a StampS3A, with the test build over USB:
 | Wi-Fi | the list of networks comes, it joins, and joins again by itself after a restart |
 | TLS 1.3 to a portal | works, three times in a row, with the SHA-256 of the leaf that the portal has. The certificate of the portal is marked as not trusted, as it should be. The screen thread of the test build waits 0.7 s for it |
 | Heap with one TLS connection | 105 KB free, 49 KB in one block. It comes back after the connection |
-| Search for a home | about 55 s for a network of 254 addresses, then `No home found`. 145 KB are free meanwhile, 107 KB at the lowest |
+| Search for a home | about 55 s for a whole network of 254 addresses, then `No home found`. It stops at the first home that answers, unless a person left the pairing with that one. 145 KB are free meanwhile, 107 KB at the lowest |
 | Pairing | with a test portal on another port: the address typed with its port, the code, and the home with two made-up lamps |
 | Acts | OK switches a lamp on and the arrow makes it brighter, and the portal has the new values |
 | A portal that restarts | `No connection`, and the home again within 15 s |
 | A restart of the device | the home again after 10 s, without a person |
-| A device that is removed in the portal | it leaves the home within 25 s. The portal looks every 15 s whether a stream is still allowed |
+| A device that is removed in the portal | it leaves the home within 25 s with Open Home 0.2.0, which looks every 15 s whether a stream is still allowed. A later portal ends the stream at once. The device then waits to be added there again. Not measured on the device yet |
 | Heap with a paired home of two things | 115 KB free with the stream open, 85 KB with both connections, 73 KB at the lowest. The largest block was 32 KB at the least |
 | Stacks, bytes never used | `ui` 13,408, `net` 5,084, `home-requests` 7,128, `home-stream` 10,084, main 2,328 |
 | Battery pin | 2085 mV with the cable in, which is 4.17 V at the cell |

@@ -12,7 +12,7 @@ use open_cardputer_home::{Config, Home, Running};
 use open_cardputer_host::{MemoryStore, Os, Rustls, Scaled};
 
 /// Dials like rustls, but a name can be mapped to another address, a handshake there can be said to
-/// take long, and every ask is written down.
+/// take long, an address without a host can take a while to say so, and every ask is written down.
 #[derive(Debug)]
 pub struct Remap {
     inner: Rustls,
@@ -20,6 +20,7 @@ pub struct Remap {
     pub asked: Mutex<Vec<(String, u16)>>,
     pub direct: bool,
     pub handshake: Mutex<Duration>,
+    pub nobody: Mutex<Duration>,
 }
 
 impl Remap {
@@ -30,6 +31,7 @@ impl Remap {
             asked: Mutex::new(Vec::new()),
             direct,
             handshake: Mutex::new(Duration::ZERO),
+            nobody: Mutex::new(Duration::ZERO),
         }
     }
 
@@ -57,7 +59,11 @@ impl Dial for Remap {
             Some(_) if handshake > within.all => Err(io::ErrorKind::TimedOut.into()),
             Some((real, port)) => self.inner.connect(&real, port, within),
             None if self.direct => self.inner.connect(host, port, within),
-            None => Err(io::ErrorKind::ConnectionRefused.into()),
+            None => {
+                let wait = *self.nobody.lock().expect("nobody");
+                std::thread::sleep(wait);
+                Err(io::ErrorKind::ConnectionRefused.into())
+            }
         }
     }
 }

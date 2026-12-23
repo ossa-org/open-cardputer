@@ -49,6 +49,7 @@ impl Portal {
             Wish::Join { ssid, .. } => {
                 self.say(now + 1200, News::Homes(demo::homes()));
                 self.say(now, News::Joining(ssid));
+                self.say(now + 600, News::Searching);
             }
             Wish::Pair { .. } => {
                 self.say(now + 500, News::Waiting);

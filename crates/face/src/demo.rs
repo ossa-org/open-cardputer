@@ -112,6 +112,22 @@ pub fn weather(sky: &str, temperature: f64, warning: Option<&str>) -> String {
     )
 }
 
+/// A place of a weather plugin that only says that it measures, without a sky.
+pub fn place() -> String {
+    shown(
+        "weather",
+        "view",
+        json!({
+            "id": "balcony", "title": "Balcony", "is": ["sensor"],
+            "properties": {
+                "temperature": { "type": "number", "unit": "°C", "title": "Temperature" },
+                "wind": { "type": "number", "unit": "km/h", "title": "Wind" },
+            },
+            "values": { "temperature": 4, "wind": 11 },
+        }),
+    )
+}
+
 /// A vacuum robot that is docked, or cleaning with a battery of a given level.
 pub fn robot(cleaning: bool, battery: u32) -> String {
     let rooms: Vec<Value> = ["Kitchen", "Living room", "Bathroom"]
@@ -335,6 +351,10 @@ pub fn screens() -> Vec<(&'static str, Face)> {
     });
     add("router", &|f, n| go_to(f, "Router", n));
     add("plug", &|f, n| go_to(f, "Christmas tree", n));
+    add("place", &|f, n| {
+        news(f, place(), *n);
+        go_to(f, "Balcony", n);
+    });
     add("device", &|f, n| {
         go_to(f, "", n);
         f.press(Key::Tab, *n);
@@ -382,6 +402,13 @@ pub fn screens() -> Vec<(&'static str, Face)> {
         f.hear(News::Networks(networks()), *n);
         f.press(Key::Ok, *n);
         typed(f, "green-cat-4", *n);
+    });
+    add("searching", &|f, n| {
+        *f = Face::new(Settings {
+            language: Language::En,
+            ..Settings::default()
+        });
+        f.hear(News::Searching, *n);
     });
     add("homes", &|f, n| {
         *f = Face::new(Settings {

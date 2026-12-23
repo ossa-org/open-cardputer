@@ -71,9 +71,11 @@ pub(crate) fn push<T>(to: &SyncSender<T>, mut item: T, stop: &AtomicBool) -> Res
     }
 }
 
-/// How a stream ended.
+/// How a stream ended. `Ended` is an end that the portal made in good order, as it does when the token
+/// ran out or the device was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Why {
+    Ended,
     Unauthorized,
     Failed,
     Stranger,
@@ -194,6 +196,7 @@ impl Stream {
                 let result = link.read_events(&mut sink);
                 match result {
                     Fail::Stopped => return None,
+                    Fail::Closed if link.reusable() => Why::Ended,
                     _ => Why::Failed,
                 }
             }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use open_cardputer_face::demo;
-use open_cardputer_face::{Act, Do, Key, Wish};
+use open_cardputer_face::{Act, Do, Key, News, Wish};
 use open_cardputer_home::ports::{Slot, Store};
 use open_cardputer_host::MemoryStore;
 use serde_json::json;
@@ -76,26 +76,48 @@ fn a_portal_that_restarts_is_found_again_without_a_person() {
 }
 
 #[test]
-fn a_device_that_is_removed_while_connected_is_unpaired_and_forgets_the_home() {
+fn a_device_that_is_removed_forgets_the_home_and_waits_to_be_added_there_again() {
     let portal = start();
     let mut rig = connect(&portal);
+    let key = rig.store.read(Slot::Key).expect("read");
     portal.remove_devices();
-    rig.until("it leaves home", 10, |rig| rig.screen() != "home");
+    rig.until("it asks to be added", 10, |rig| {
+        let screen = rig.screen();
+        assert!(["home", "waiting"].contains(&screen), "{screen} is shown");
+        screen == "waiting"
+    });
     rig.until("the keys are erased", 15, |rig| {
         rig.store.read(Slot::Home).expect("read").is_none()
     });
-    assert!(
-        rig.store.read(Slot::Key).expect("read").is_some(),
-        "the key of the device stays"
-    );
     assert!(rig.store.read(Slot::Address).expect("read").is_none());
-    rig.until("it asks for a home", 20, |rig| rig.screen() == "no-home");
     let before = portal.seen().len();
     rig.for_a_while(400);
     assert!(
         portal.seen().iter().skip(before).all(|seen| !seen.secret()),
         "nothing with a secret goes after the removal"
     );
+    portal.open_window();
+    rig.until("a code", 20, |rig| rig.screen() == "code");
+    let fresh = rig.store.read(Slot::Key).expect("read");
+    assert!(
+        fresh.is_some() && fresh != key,
+        "a new pairing has a new key"
+    );
+    let code = rig.face.code().expect("a code").to_owned();
+    assert!(portal.approve(&code));
+    rig.until("home again", 20, |rig| rig.screen() == "home");
+}
+
+#[test]
+fn a_stream_that_ends_in_good_order_is_followed_again_without_a_lost_connection() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    let before = portal.seen_of("/api/changes").len();
+    portal.end_streams();
+    rig.until("a new stream", 15, |rig| {
+        assert_eq!(rig.screen(), "home", "no loss is shown");
+        portal.seen_of("/api/changes").len() > before
+    });
 }
 
 #[test]
@@ -230,6 +252,62 @@ fn a_portal_on_another_port_is_found_on_that_port_when_its_address_changes() {
         Some(&b"192.168.7.20:9443"[..])
     );
     assert!(dial.asked().iter().all(|(_, port)| *port == 9443));
+}
+
+#[test]
+fn the_search_stops_at_the_first_home_and_says_what_it_does() {
+    let portal = start();
+    let dial = Arc::new(Remap::new(false));
+    dial.put("192.168.1.20", portal.address);
+    *dial.nobody.lock().expect("nobody") = Duration::from_millis(20);
+    let mut rig = Rig::with(
+        Arc::new(MemoryStore::new()),
+        Arc::clone(&dial),
+        SPEED,
+        roomy(),
+    );
+    rig.online_as(Ipv4Addr::new(192, 168, 1, 5));
+    rig.until("the search", 10, |rig| rig.screen() == "searching");
+    rig.until("the only home", 20, |rig| rig.screen() == "waiting");
+    let asked = dial.asked().len();
+    assert!(asked < 100, "{asked} addresses were asked");
+}
+
+#[test]
+fn a_person_who_leaves_the_first_home_can_choose_among_all() {
+    let (one, two) = (start(), start());
+    let dial = Arc::new(Remap::new(false));
+    dial.put("192.168.1.20", one.address);
+    dial.put("192.168.1.200", two.address);
+    *dial.nobody.lock().expect("nobody") = Duration::from_millis(20);
+    let mut rig = Rig::with(
+        Arc::new(MemoryStore::new()),
+        Arc::clone(&dial),
+        SPEED,
+        roomy(),
+    );
+    let own = Ipv4Addr::new(192, 168, 1, 5);
+    rig.online_as(own);
+    rig.until("the first home", 20, |rig| rig.screen() == "waiting");
+    rig.press(Key::Esc);
+    rig.home.offline();
+    rig.online_as(own);
+    rig.until("both homes", 30, |rig| rig.screen() == "homes");
+}
+
+#[test]
+fn a_search_after_the_wifi_was_away_tells_its_result_again() {
+    let dial = Arc::new(Remap::new(false));
+    let mut rig = Rig::with(Arc::new(MemoryStore::new()), dial, SPEED, roomy());
+    let own = Ipv4Addr::new(192, 168, 1, 5);
+    rig.online_as(own);
+    rig.until("no home", 20, |rig| rig.screen() == "no-home");
+    rig.home.offline();
+    rig.hear(News::Joining("Attic".to_owned()));
+    rig.hear(News::Online);
+    assert_eq!(rig.screen(), "connecting");
+    rig.online_as(own);
+    rig.until("no home again", 20, |rig| rig.screen() == "no-home");
 }
 
 #[test]
@@ -543,6 +621,19 @@ fn a_stream_that_ends_at_once_is_retried_with_a_growing_wait() {
     rig.for_a_while(4000);
     let streams = portal.seen_of("/api/changes").len();
     assert!(streams <= 7, "{streams} streams in 40 s of the client");
+    assert!(streams >= 3, "{streams} streams: it gives up");
+}
+
+#[test]
+fn a_stream_that_the_portal_always_ends_in_good_order_is_retried_with_a_growing_wait() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    for _ in 0..80 {
+        portal.end_streams();
+        rig.for_a_while(50);
+    }
+    let streams = portal.seen_of("/api/changes").len();
+    assert!(streams <= 8, "{streams} streams in 40 s of the client");
     assert!(streams >= 3, "{streams} streams: it gives up");
 }
 

@@ -120,6 +120,7 @@ pub struct Requests {
     used: u64,
     followed: u64,
     shown: Option<Vec<(String, String)>>,
+    thorough: bool,
 }
 
 impl std::fmt::Debug for Requests {
@@ -155,6 +156,7 @@ impl Requests {
             used: 0,
             followed: 0,
             shown: None,
+            thorough: false,
         }
     }
 
@@ -226,6 +228,7 @@ impl Requests {
             Command::Online(own) => {
                 self.online = Some(own);
                 if matches!(self.mode, Mode::Idle) {
+                    self.shown = None;
                     self.begin();
                 }
             }
@@ -238,24 +241,12 @@ impl Requests {
                 if matches!(self.mode, Mode::Finding | Mode::Idle | Mode::Pairing(_))
                     && let Some(target) = Target::parse(&home, self.env.config.port)
                 {
-                    self.link = None;
-                    if self.kept.is_none() {
-                        self.key = None;
-                        let _ = self.env.ports.store.erase(Slot::Key);
-                    }
-                    self.mode = Mode::Pairing(Box::new(Pairing {
-                        target,
-                        link: None,
-                        home: None,
-                        pass: None,
-                        since: self.now(),
-                        failures: 0,
-                    }));
-                    self.later(0);
+                    self.pair_with(target);
                 }
             }
             Command::Cancel => {
                 if matches!(self.mode, Mode::Finding | Mode::Pairing(_)) {
+                    self.thorough |= matches!(self.mode, Mode::Pairing(_));
                     self.close();
                     self.mode = Mode::Idle;
                 }
@@ -264,6 +255,24 @@ impl Requests {
             Command::Forget => self.forget(),
             Command::Words { language, wanted } => self.words(&language, &wanted),
         }
+    }
+
+    /// Starts to pair with the portal at `target`. A device without a home gets a new key for it.
+    fn pair_with(&mut self, target: Target) {
+        self.link = None;
+        if self.kept.is_none() {
+            self.key = None;
+            let _ = self.env.ports.store.erase(Slot::Key);
+        }
+        self.mode = Mode::Pairing(Box::new(Pairing {
+            target,
+            link: None,
+            home: None,
+            pass: None,
+            since: self.now(),
+            failures: 0,
+        }));
+        self.later(0);
     }
 
     fn close(&mut self) {
@@ -297,6 +306,8 @@ impl Requests {
         }
     }
 
+    /// Looks for a portal and takes the first one that answers. After a person left the pairing with
+    /// that one, or when it failed, the whole network is asked, so that they can choose another.
     fn search(&mut self) {
         let Some(own) = self.online else {
             self.mode = Mode::Idle;
@@ -305,7 +316,11 @@ impl Requests {
         let epoch = self.env.epoch();
         let env = self.env.clone();
         let cancelled = move || env.epoch() != epoch || env.stop.load(Ordering::Relaxed);
-        let found = find::search(&self.env, own, self.env.config.port, &cancelled);
+        if self.shown.is_none() {
+            self.tell(Heard::Searching);
+        }
+        let enough = |_: &find::Found| !self.thorough;
+        let found = find::search(&self.env, own, self.env.config.port, &enough, &cancelled);
         if cancelled() || !matches!(self.mode, Mode::Finding) {
             return;
         }
@@ -352,6 +367,7 @@ impl Requests {
             Next::Failed => {
                 pairing.failures += 1;
                 if pairing.failures >= RELOCATE_AFTER {
+                    self.thorough = true;
                     self.shown = None;
                     self.tell(Heard::Homes(Vec::new()));
                     self.env.forget_trust();
@@ -485,6 +501,8 @@ impl Requests {
         self.unsaved = true;
         self.save();
         self.link = link;
+        self.thorough = false;
+        self.backoff.reset();
         self.tell(Heard::Paired);
         self.admitted(admitted);
     }
@@ -582,7 +600,8 @@ impl Requests {
         let epoch = self.env.epoch();
         let env = self.env.clone();
         let cancelled = move || env.epoch() != epoch || env.stop.load(Ordering::Relaxed);
-        let found = find::search(&self.env, own, target.port, &cancelled);
+        let enough = |one: &find::Found| one.home == home;
+        let found = find::search(&self.env, own, target.port, &enough, &cancelled);
         if let Some(moved) = found.into_iter().find(|one| one.home == home)
             && moved.target != target
         {
@@ -619,7 +638,7 @@ impl Requests {
         }
         match ended.why {
             Why::Stranger => self.stranger(),
-            Why::Unauthorized => {
+            Why::Ended | Why::Unauthorized => {
                 self.session = None;
                 self.mode = Mode::Connecting;
                 let wait = if lived { 0 } else { self.backoff.step() };
@@ -655,15 +674,20 @@ impl Requests {
         self.later(wait);
     }
 
+    /// The portal removed this device. The home is forgotten, and the pairing starts again with the
+    /// same portal, which waits there until a person adds a device.
     fn unpaired(&mut self) {
         self.close();
         self.strange = false;
         let _ = self.env.ports.store.erase(Slot::Home);
         let _ = self.env.ports.store.erase(Slot::Address);
-        self.kept = None;
+        let kept = self.kept.take();
         self.shown = None;
         self.tell(Heard::Unpaired);
-        self.begin();
+        match kept {
+            Some((_, target)) if self.online.is_some() => self.pair_with(target),
+            _ => self.begin(),
+        }
     }
 
     fn forget(&mut self) {

@@ -16,6 +16,8 @@ pub enum Icon {
     Off,
     Check,
     Cross,
+    Thermometer,
+    Gauge,
     Thing,
 }
 
@@ -61,8 +63,10 @@ impl Icon {
             }
             Self::Check => "M20 6 9 17l-5-5",
             Self::Cross => "M18 6 6 18M6 6l12 12",
+            Self::Thermometer => "M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z",
+            Self::Gauge => "M12 14l4-4M3.34 19a10 10 0 1 1 17.32 0",
             Self::Thing => {
-                "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"
+                "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.3 7l8.7 5l8.7-5M12 22v-10"
             }
         }
     }
@@ -360,6 +364,8 @@ mod tests {
             Icon::Off,
             Icon::Check,
             Icon::Cross,
+            Icon::Thermometer,
+            Icon::Gauge,
             Icon::Thing,
         ] {
             let mut canvas = Canvas::new();

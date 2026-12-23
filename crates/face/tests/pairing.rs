@@ -56,6 +56,23 @@ fn homes_found_while_the_address_is_typed_do_not_take_the_screen_away() {
 }
 
 #[test]
+fn a_search_is_shown_and_escape_leaves_it() {
+    let mut face = Face::new(Settings::default());
+    face.hear(News::Searching, 0);
+    assert_eq!(face.screen(), "searching");
+    draw(&mut face);
+    assert_eq!(face.press(Key::Esc, 10), vec![Wish::Scan]);
+    assert_eq!(face.screen(), "scanning");
+    let mut typing = no_home();
+    typing.press(Key::Ok, 10);
+    typing.hear(News::Searching, 20);
+    assert_eq!(typing.screen(), "address", "typing goes on");
+    let mut rig = common::Rig::home();
+    rig.hear(News::Searching);
+    assert_eq!(rig.face.screen(), "home");
+}
+
+#[test]
 fn a_home_that_is_not_the_one_known_ends_in_a_screen_that_forgets_it_on_escape() {
     let mut rig = common::Rig::home();
     rig.hear(News::Stranger);
@@ -68,12 +85,12 @@ fn a_home_that_is_not_the_one_known_ends_in_a_screen_that_forgets_it_on_escape()
 }
 
 #[test]
-fn a_device_that_is_removed_drops_its_things_and_connects_again() {
+fn a_device_that_is_removed_drops_its_things_and_asks_to_be_added() {
     let mut rig = common::Rig::home();
     assert!(!rig.face.things().is_empty());
     rig.hear(News::Unpaired);
     assert!(rig.face.things().is_empty());
-    assert_eq!(rig.face.screen(), "connecting");
+    assert_eq!(rig.face.screen(), "waiting");
 }
 
 #[test]

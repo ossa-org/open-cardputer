@@ -131,11 +131,12 @@ fn one_home_is_paired_at_once_and_none_says_so() {
 
 #[test]
 fn escape_from_the_choices_scans_again() {
-    for screen in 0..3 {
+    for screen in 0..4 {
         let mut face = Face::new(Settings::default());
         match screen {
             0 => drop(face.hear(News::Networks(nets()), 0)),
             1 => drop(face.hear(News::Homes(homes(2)), 0)),
+            2 => drop(face.hear(News::Searching, 0)),
             _ => drop(face.hear(News::Code("1".into()), 0)),
         };
         assert_eq!(face.press(Key::Esc, 0), [Wish::Scan]);
