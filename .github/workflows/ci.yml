@@ -62,3 +62,15 @@ jobs:
       - run: scripts/build.sh --probe
       - run: scripts/build.sh --demo
       - run: scripts/check-no-probe.sh
+
+  passed:
+    name: Passed
+    if: always()
+    needs: [face, firmware]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every part passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq --exit-status 'length > 0 and all(. == "success")' <<< "$RESULTS"
