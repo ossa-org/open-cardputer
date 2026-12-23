@@ -1,0 +1,101 @@
+//! The test build, on the device. It reads commands from the USB serial line and answers on it;
+//! the format is in `open_cardputer_board::probe`. A password, a key or a token is never written:
+//! the picture of the screen where a password is typed is a grey one, and `tls` answers with the
+//! hash of a public certificate only.
+
+use esp_idf_svc::hal::gpio::{Gpio19, Gpio20};
+use esp_idf_svc::hal::usb_serial::{UsbSerialConfig, UsbSerialDriver, USB_SERIAL};
+
+use open_cardputer_board::probe::{self, Command};
+use open_cardputer_face::Canvas;
+
+use crate::raw;
+
+const LONGEST_LINE: usize = 160;
+const SEND_TICKS: u32 = 100;
+const TLS_TIMEOUT_MS: u32 = 8_000;
+
+/// The serial line of the test build.
+pub struct Probe {
+    serial: UsbSerialDriver<'static>,
+    line: Vec<u8>,
+}
+
+impl Probe {
+    pub fn new(
+        usb: USB_SERIAL<'static>,
+        minus: Gpio19<'static>,
+        plus: Gpio20<'static>,
+    ) -> Option<Self> {
+        let serial = UsbSerialDriver::new(usb, minus, plus, &UsbSerialConfig::new()).ok()?;
+        Some(Self {
+            serial,
+            line: Vec::new(),
+        })
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        let mut stalled = 0;
+        while !rest.is_empty() && stalled < 20 {
+            raw::feed_watchdog();
+            match self.serial.write(rest, SEND_TICKS) {
+                Ok(0) | Err(_) => stalled += 1,
+                Ok(sent) => {
+                    rest = &rest[sent..];
+                    stalled = 0;
+                }
+            }
+        }
+    }
+
+    /// The next whole command, if the line has one. A line that is too long is dropped.
+    pub fn next(&mut self) -> Option<Result<Command, &'static str>> {
+        let mut byte = [0u8; 1];
+        while let Ok(1) = self.serial.read(&mut byte, 0) {
+            if byte[0] == b'\n' {
+                let line = String::from_utf8_lossy(&self.line).into_owned();
+                self.line.clear();
+                return Some(probe::parse(&line));
+            }
+            if self.line.len() >= LONGEST_LINE {
+                self.line.clear();
+                return Some(Err("long"));
+            }
+            self.line.push(byte[0]);
+        }
+        None
+    }
+
+    pub fn error(&mut self, word: &str) {
+        self.send(format!("err {word}\n").as_bytes());
+    }
+
+    pub fn pong(&mut self) {
+        self.send(probe::hello().as_bytes());
+    }
+
+    /// Sends the picture of the canvas, or a grey one when the screen may not leave.
+    pub fn shot(&mut self, canvas: &Canvas, screen: &str) {
+        self.send(probe::hello().as_bytes());
+        let mut out = Vec::new();
+        let mut frame = |bytes: &[u8]| out.extend_from_slice(bytes);
+        if probe::may_show(screen) {
+            probe::encode(canvas.pixels(), &mut frame);
+        } else {
+            probe::locked(&mut frame);
+        }
+        self.send(&out);
+    }
+
+    /// Opens a TLS connection and tells the hash of the leaf certificate and the trust.
+    pub fn tls(&mut self, host: &str, port: u16) {
+        match raw::Tls::connect(host, port, TLS_TIMEOUT_MS) {
+            Ok((_connection, peer)) => {
+                let text = probe::certificate(&peer.leaf_sha256, peer.trusted);
+                self.send(text.as_bytes());
+            }
+            Err(error) => self.send(format!("err tls {error}\n").as_bytes()),
+        }
+    }
+}

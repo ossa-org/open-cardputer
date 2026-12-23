@@ -44,3 +44,17 @@ jobs:
         run: |
           cargo install --locked --version 0.8.7 cargo-llvm-cov
           cargo llvm-cov --locked --workspace --fail-under-lines 92
+
+  firmware:
+    name: Firmware image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I scripts/test_probe.py
+      - run: scripts/build.sh --check
+      - run: scripts/build.sh
+      - run: scripts/build.sh --probe
+      - run: scripts/check-no-probe.sh

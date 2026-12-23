@@ -11,6 +11,9 @@ Nested `AGENTS.md` files hold area rules and the closest one wins. This repo has
 | `crates/face` | What the screen shows and what the keys do. No network, no threads, no clock | Rust | | input |
 | `crates/simulator` | The face in a window, a made-up portal, and pictures of every screen | Rust | | |
 | `docs` | The mockup, the pictures of the screens, decisions | HTML, PNG | | |
+| `crates/board` | What the firmware needs that has no hardware in it: pins, keys, backlight, battery, Wi-Fi retry, the probe frame | Rust | | |
+| `firmware` | The program for the device: panel, keys, Wi-Fi, TLS. Stays outside the workspace and builds in Docker | Rust | | secrets |
+| `scripts` | Build, flash, the probe and its checks | Bash, Python | | |
 
 ## Commands
 
@@ -21,6 +24,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo llvm-cov --workspace --fail-under-lines 92
+scripts/build.sh
+scripts/build.sh --probe
+scripts/build.sh --check
+scripts/check-no-probe.sh
+python3 -I scripts/test_probe.py
 ```
 
 `shots` writes a picture of every screen into `docs/screens`. A test compares the face with them, so look at the new pictures when a screen changes, and keep them in the same change.
@@ -42,6 +50,12 @@ cargo llvm-cov --workspace --fail-under-lines 92
 **Do not comment code.** Documentation comments on functions, types and modules are fine. Fields, variants and lines inside a body get none.
 
 **Test what broke.** A fix comes with a test that fails without it. Coverage of the workspace holds at 92% of lines.
+
+**Keep `unsafe` in one place.** Only `firmware/src/raw.rs` may hold `unsafe`, and its documentation says why. The firmware keeps `libc` at 0.2.191 and `rustix` at 1.1.6 until `esp-idf-sys` builds with a newer one.
+
+**Never flash from a script that runs by itself.** An update goes over USB, started by a person with `scripts/flash.sh`. Nothing burns an eFuse unless `--secure` is asked for with its guard.
+
+**Keep secrets out of the probe.** The test build never sends a key, a token or a Wi-Fi password, and the normal image must not hold the probe (`scripts/check-no-probe.sh`).
 
 ## Boundaries
 

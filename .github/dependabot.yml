@@ -1,0 +1,11 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /firmware
+    schedule:
+      interval: weekly
+    ignore:
+      # libc 0.2.192 fails to build with esp-idf-sys 0.39.0 (flock), and rustix 1.1.7 needs it.
+      # Keep both until esp-idf-sys builds with a newer libc. See firmware/README.md.
+      - dependency-name: libc
+      - dependency-name: rustix

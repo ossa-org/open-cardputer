@@ -56,4 +56,24 @@ Text is Inter in subsets for Latin, Latin Extended and Cyrillic. `ttf-parser` re
 
 ## Firmware
 
-`firmware/` comes later, stays outside the workspace and depends on `crates/face`.
+`firmware/` stays outside the workspace, because it builds for the chip in Docker with its own lock file, and depends on `crates/face` and `crates/board`. `crates/board` holds what needs no hardware and is tested on a computer: the map of pins, the decoding of the keyboard matrix, the layers and the repeat of keys, the dimming of the backlight, the battery percent, the retry of Wi-Fi, the ranking of networks, the line of memory, and the frame of the test build. `firmware/` is the glue: the panel over SPI, the keyboard over I2C, the backlight, the battery, Wi-Fi, NVS and TLS.
+
+Three threads with fixed stacks. `ui` (32 KB, core 1) owns the face, which is not `Send`, the canvas and every part that touches the person, and it draws and sends a frame only when the face says that something changed. `net` (16 KB, core 0) owns the radio and talks to `ui` over two channels of plain data. The main thread (8 KB) logs the memory every ten seconds. The task watchdog is 15 seconds.
+
+A frame goes to the panel in bands of 15 rows through one buffer of 7,200 bytes, because the panel wants the high byte of a pixel first and the canvas holds pixels in the order of the processor. The canvas stays the one screen buffer.
+
+`firmware/src/raw.rs` is the only module with `unsafe`. It holds the random bytes, the heap counters, the watchdog and one TLS connection through `esp-tls`. A portal makes its own certificate, so the chain says nothing about it: the connection gives the SHA-256 of the leaf of that very handshake and the caller compares it with the one kept at pairing. The reason is in the documentation of the module.
+
+Updates go over USB only. The test build, `--probe`, takes keys and gives the picture of the screen over the USB serial line, and is a cargo feature that no release has.
+
+| What | Bytes |
+| --- | --- |
+| Image of the whole flash, merged | 1,623,168 |
+| The program in its partition of 3,145,728 | 1,557,632 (49.5 %) |
+| Code in flash | 1,039,992 |
+| Read-only data in flash | 399,560 |
+| Code in IRAM | 95,715 |
+| Static data and bss in DRAM | 20,932 and 15,824 |
+| Stacks | 32,768, 16,384 and 8,192 |
+
+The sizes come from `scripts/build.sh`. How much heap is left at run time shows on the device in the line of the log, and has not been measured yet.
