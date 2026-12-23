@@ -666,6 +666,7 @@ impl State {
                 self.dirty = true;
             }
             News::Networks(mut list) => {
+                self.dirty = true;
                 list.retain(|network| network.name.len() <= 32);
                 list.truncate(MAX_LIST);
                 if self.in_setup() {
@@ -677,11 +678,13 @@ impl State {
                 }
             }
             News::Joining(name) => {
+                self.dirty = true;
                 if self.in_setup() {
                     self.screen = Screen::Joining(name);
                 }
             }
             News::JoinFailed => {
+                self.dirty = true;
                 if let Some(network) = self.network.clone() {
                     let list = vec![network];
                     self.screen = Screen::Password {
@@ -696,6 +699,7 @@ impl State {
                 }
             }
             News::Homes(mut list) => {
+                self.dirty = true;
                 list.retain(|home| home.id.len() <= crate::model::MAX_TEXT);
                 list.truncate(MAX_LIST);
                 for home in &mut list {
@@ -716,10 +720,20 @@ impl State {
                     }
                 }
             }
-            News::Waiting => self.screen = Screen::Waiting,
-            News::Code(code) => self.screen = Screen::Code(code.chars().take(16).collect()),
-            News::Paired => self.screen = Screen::Paired,
+            News::Waiting => {
+                self.dirty = true;
+                self.screen = Screen::Waiting;
+            }
+            News::Code(code) => {
+                self.dirty = true;
+                self.screen = Screen::Code(code.chars().take(16).collect());
+            }
+            News::Paired => {
+                self.dirty = true;
+                self.screen = Screen::Paired;
+            }
             News::Unpaired => {
+                self.dirty = true;
                 self.things.clear();
                 self.holds.clear();
                 self.at = 0;
@@ -728,6 +742,7 @@ impl State {
                 self.screen = Screen::Connecting;
             }
             News::Stranger => {
+                self.dirty = true;
                 self.things.clear();
                 self.holds.clear();
                 self.at = 0;
