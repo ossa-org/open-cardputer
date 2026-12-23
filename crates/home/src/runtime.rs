@@ -4,16 +4,16 @@ use std::collections::HashSet;
 use std::io;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{Builder, JoinHandle};
 
-use open_cardputer_face::{Act, Face, Home as Found, Language, News, Settings, Told, Wish};
+use open_cardputer_face::{Act, Do, Face, Home as Found, Language, News, Settings, Told, Wish};
 
 use crate::link::Env;
 use crate::ports::Ports;
 use crate::requests::Requests;
-use crate::stream::{Ended, Stream};
+use crate::stream::{Ended, Orders, Stream};
 
 /// How the client is set up. The defaults fit the Cardputer.
 #[derive(Debug, Clone)]
@@ -23,7 +23,7 @@ pub struct Config {
     /// The port of the portal.
     pub port: u16,
     /// How many addresses are asked at the same time while a home is searched. Each one may hold a
-    /// TLS handshake, so on the device keep it small.
+    /// TLS handshake, so on the device it is 2 by default.
     pub parallel: usize,
     /// The stack of a thread of the search, in bytes.
     pub search_stack: usize,
@@ -38,7 +38,7 @@ impl Default for Config {
         Self {
             name: "Cardputer".to_owned(),
             port: 8443,
-            parallel: 4,
+            parallel: 2,
             search_stack: 12 * 1024,
             requests_stack: 16 * 1024,
             stream_stack: 12 * 1024,
@@ -89,6 +89,7 @@ pub(crate) enum Heard {
         what: String,
     },
     Words(Vec<(String, String)>),
+    NotAsked(Vec<(String, String)>),
 }
 
 /// What the thread of requests waits for: the face side, or the thread of the stream.
@@ -112,6 +113,8 @@ pub struct Home {
     looked: Option<(String, String)>,
     ask_again: bool,
     listing: bool,
+    owed: Vec<Command>,
+    refused: Vec<(String, String, String)>,
 }
 
 /// The threads of the network: the one of requests and the one of the stream. Hand each to a thread
@@ -162,14 +165,14 @@ impl Workers {
 
 const BACKLOG: usize = 1;
 const COMMANDS: usize = 16;
-const FOLLOWS: usize = 4;
+const OWED: usize = 8;
 
 impl Home {
     /// Makes the two sides. Nothing goes on the network until [`Home::online`].
     pub fn new(ports: Ports, config: Config, settings: Settings) -> (Self, Workers) {
         let (commands, inbox) = mpsc::sync_channel(COMMANDS);
         let (told, heard) = mpsc::sync_channel(BACKLOG);
-        let (follow, followed) = mpsc::sync_channel(FOLLOWS);
+        let follow = Arc::new(Orders::default());
         let paired = crate::requests::kept(&ports);
         let stop = Arc::new(AtomicBool::new(false));
         let epoch = Arc::new(AtomicU64::new(0));
@@ -180,8 +183,8 @@ impl Home {
             epoch: Arc::clone(&epoch),
             trust: Arc::new(Mutex::new(Vec::new())),
         };
-        let requests = Requests::new(env.clone(), inbox, told.clone(), follow);
-        let stream = Stream::new(env, followed, commands.clone(), told);
+        let requests = Requests::new(env.clone(), inbox, told.clone(), follow.clone());
+        let stream = Stream::new(env, Arc::clone(&follow), commands.clone(), told);
         let home = Self {
             commands,
             heard,
@@ -193,6 +196,8 @@ impl Home {
             looked: None,
             ask_again: false,
             listing: false,
+            owed: Vec::new(),
+            refused: Vec::new(),
         };
         (
             home,
@@ -211,35 +216,76 @@ impl Home {
 
     /// The Wi-Fi is up and this is the address of the device. Call it again after each join.
     pub fn online(&mut self, own: Ipv4Addr) {
-        let _ = self.commands.send(Inbox::Face(Command::Online(own)));
+        self.give(Command::Online(own), true);
     }
 
     /// The Wi-Fi is gone. The connections close, and the client waits for [`Home::online`].
     pub fn offline(&mut self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        let _ = self.commands.send(Inbox::Face(Command::Offline));
+        self.give(Command::Offline, true);
+    }
+
+    /// Hands a command to the thread of requests without ever waiting for it. What changes the state
+    /// (`must`) is kept and handed over later when the queue is full, and in order; an act or a
+    /// request for words is not kept, and the answer is `false`.
+    fn give(&mut self, command: Command, must: bool) -> bool {
+        self.flush();
+        if !self.owed.is_empty() {
+            if must && self.owed.len() < OWED {
+                self.owed.push(command);
+                return true;
+            }
+            return false;
+        }
+        match self.commands.try_send(Inbox::Face(command)) {
+            Ok(()) => true,
+            Err(TrySendError::Full(Inbox::Face(command))) if must => {
+                self.owed.push(command);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn flush(&mut self) {
+        while !self.owed.is_empty() {
+            match self.commands.try_send(Inbox::Face(self.owed.remove(0))) {
+                Ok(()) => {}
+                Err(TrySendError::Full(Inbox::Face(command))) => {
+                    self.owed.insert(0, command);
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
     }
 
     /// Takes the wishes of the face that are for the home: pairing, acts and forgetting. Any other
     /// wish comes back for the platform to do.
     pub fn wish(&mut self, wish: Wish) -> Option<Wish> {
-        let send = |commands: &SyncSender<Inbox>, command| {
-            let _ = commands.send(Inbox::Face(command));
-        };
         match wish {
             Wish::Pair { home } => {
                 self.epoch.fetch_add(1, Ordering::SeqCst);
-                send(&self.commands, Command::Pair(home));
+                self.give(Command::Pair(home), true);
             }
-            Wish::Act(act) => send(&self.commands, Command::Act(act)),
+            Wish::Act(act) => {
+                let what = match &act.action {
+                    Do::Write { property, .. } => property.clone(),
+                    Do::Call { action, .. } => action.clone(),
+                };
+                let (plugin, thing) = (act.plugin.clone(), act.thing.clone());
+                if !self.give(Command::Act(act), false) && self.refused.len() < OWED {
+                    self.refused.push((plugin, thing, what));
+                }
+            }
             Wish::Forget => {
                 self.epoch.fetch_add(1, Ordering::SeqCst);
                 self.asked.clear();
-                send(&self.commands, Command::Forget);
+                self.give(Command::Forget, true);
             }
             Wish::Scan => {
                 self.epoch.fetch_add(1, Ordering::SeqCst);
-                send(&self.commands, Command::Cancel);
+                self.give(Command::Cancel, true);
                 return Some(Wish::Scan);
             }
             Wish::Brightness(percent) => {
@@ -255,6 +301,17 @@ impl Home {
     /// Call it as often as the face is ticked. It returns the wishes for the platform.
     pub fn poll(&mut self, face: &mut Face, now: u64) -> Vec<Wish> {
         let mut rest = Vec::new();
+        self.flush();
+        for (plugin, thing, what) in std::mem::take(&mut self.refused) {
+            face.hear(
+                News::Refused {
+                    plugin,
+                    thing,
+                    what,
+                },
+                now,
+            );
+        }
         while let Ok(heard) = self.heard.try_recv() {
             for wish in self.hear(face, heard, now) {
                 if let Some(wish) = self.wish(wish) {
@@ -280,7 +337,12 @@ impl Home {
                 fahrenheit,
             } => {
                 if let Some(tag) = language {
-                    self.settings.language = Language::from_tag(&tag);
+                    let language = Language::from_tag(&tag);
+                    if language != self.settings.language {
+                        self.asked.clear();
+                        self.looked = None;
+                    }
+                    self.settings.language = language;
                 }
                 if let Some(fahrenheit) = fahrenheit {
                     self.settings.fahrenheit = fahrenheit;
@@ -325,6 +387,12 @@ impl Home {
                 thing,
                 what,
             },
+            Heard::NotAsked(list) => {
+                for pair in &list {
+                    self.asked.remove(pair);
+                }
+                return Vec::new();
+            }
             Heard::Words(list) => {
                 self.ask_again = false;
                 News::Words(list)
@@ -353,9 +421,13 @@ impl Home {
             .collect();
         if !wanted.is_empty() {
             let language = self.settings.language.tag().to_owned();
-            let _ = self
-                .commands
-                .send(Inbox::Face(Command::Words { language, wanted }));
+            let retry = wanted.clone();
+            if !self.give(Command::Words { language, wanted }, false) {
+                for pair in &retry {
+                    self.asked.remove(pair);
+                }
+                self.ask_again = true;
+            }
         }
     }
 }

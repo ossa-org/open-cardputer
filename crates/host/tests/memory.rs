@@ -15,7 +15,7 @@ use open_cardputer_home::ports::Dial;
 
 use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 
-use open_cardputer_face::demo;
+use open_cardputer_face::{Level, demo};
 use open_cardputer_home::Config;
 use open_cardputer_host::MemoryStore;
 use support::portal::{FakeDial, leaf, new_state};
@@ -64,8 +64,8 @@ fn config() -> Config {
     config
 }
 
-fn hue_like(count: usize) -> Vec<String> {
-    let padding = "x".repeat(1500);
+fn hue_like(count: usize, pad: usize) -> Vec<String> {
+    let padding = "x".repeat(pad);
     (0..count)
         .map(|i| {
             let text = match i % 5 {
@@ -86,11 +86,27 @@ fn hue_like(count: usize) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
-    let texts = hue_like(100);
+fn shown(face: &open_cardputer_face::Face) -> Vec<(String, String, Level, usize, usize)> {
+    face.things()
+        .iter()
+        .map(|thing| {
+            (
+                thing.id.to_string(),
+                thing.title.to_string(),
+                thing.level,
+                thing.actions.len(),
+                thing.facets.len(),
+            )
+        })
+        .collect()
+}
+
+/// Plays the list of `texts` and checks both numbers of the budget above the face. `richest` is
+/// the biggest thing in it, in bytes of JSON, and the event must be at least `least` bytes.
+fn within_the_budget(texts: Vec<String>, least: usize) {
+    std::thread::sleep(Duration::from_millis(500));
     let event = things_event(&texts);
-    assert!(event.len() > 300_000, "{} bytes", event.len());
+    assert!(event.len() > least, "{} bytes", event.len());
     let state = new_state(
         leaf(),
         open_cardputer_home::crypto::DeviceKey::from_bytes(&[0x22; 32]).expect("key"),
@@ -112,14 +128,15 @@ fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
         let mut face = open_cardputer_face::Face::new(open_cardputer_face::Settings::default());
         face.hear(open_cardputer_face::News::ListBegin, 0);
         for text in &texts {
-            let thing = face.read(text).expect("a thing");
+            let told: open_cardputer_face::Told = serde_json::from_str(text).expect("a thing");
+            let thing = face.build(told).expect("a thing");
             face.hear(open_cardputer_face::News::ListItem(thing), 0);
         }
         face.hear(open_cardputer_face::News::ListEnd, 0);
         let size = held().saturating_sub(base);
-        drop(face);
-        size
+        (size, shown(&face))
     };
+    let (alone, wanted) = alone;
     let dial = Arc::new(dial);
     let before = held();
     let stop = Arc::new(AtomicBool::new(false));
@@ -138,6 +155,10 @@ fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
         rig.screen() == "home" && rig.face.things().len() == 100
     });
     rig.for_a_while(400);
+    assert!(
+        shown(&rig.face) == wanted,
+        "the client shows something else"
+    );
     let first_peak = PEAK.load(Ordering::SeqCst).saturating_sub(before + alone);
     let first_rest = held().saturating_sub(before + alone);
     let connected = held();
@@ -159,7 +180,7 @@ fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
     rig.until("a second list", 60, |_| {
         dial.count.load(Ordering::SeqCst) > opened
     });
-    rig.for_a_while(600);
+    rig.for_a_while(1500);
     assert_eq!(rig.screen(), "home");
     assert_eq!(rig.face.things().len(), 100);
     let again_peak = PEAK.load(Ordering::SeqCst).saturating_sub(base);
@@ -173,4 +194,26 @@ fn the_client_reads_300_kb_of_things_in_small_pieces_within_its_budget() {
     assert!(first_peak < 40_000, "the first list peaks at {first_peak}");
     assert!(again_peak < 40_000, "a reconnect peaks at {again_peak}");
     assert!(again_rest < 2_000, "a reconnect leaves {again_rest}");
+}
+
+/// One test for all lists, because the heap is counted for the whole process and tests of a file
+/// run side by side.
+#[test]
+fn the_client_stays_within_its_budget_for_small_things_the_largest_allowed_and_a_thing_of_all_choices()
+ {
+    within_the_budget(hue_like(100, 1500), 300_000);
+
+    let texts = hue_like(100, 15_000);
+    let biggest = texts.iter().map(String::len).max().unwrap_or(0);
+    assert!(biggest > 30_000 && biggest < 32 * 1024, "{biggest} bytes");
+    within_the_budget(texts, 3_000_000);
+
+    let mut texts = hue_like(100, 1500);
+    let names: Vec<String> = (0..64)
+        .map(|i| format!("Scene {i} {}", "s".repeat(180)))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    texts[0] = demo::room("Big room", 50, true, &names);
+    assert!(texts[0].len() > 12_000, "{} bytes", texts[0].len());
+    within_the_budget(texts, 300_000);
 }

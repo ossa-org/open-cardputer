@@ -87,8 +87,6 @@ impl Clock for Ticking {
     fn now(&self) -> u64 {
         self.0.fetch_add(50, std::sync::atomic::Ordering::SeqCst)
     }
-
-    fn sleep(&self, _: u64) {}
 }
 
 /// An Http over a script.

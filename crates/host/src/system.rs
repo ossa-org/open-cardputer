@@ -38,10 +38,6 @@ impl Clock for System {
     fn now(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
-
-    fn sleep(&self, milliseconds: u64) {
-        std::thread::sleep(std::time::Duration::from_millis(milliseconds));
-    }
 }
 
 /// A clock that runs `speed` times faster than the real one, so that tests of waits take less time.
@@ -65,12 +61,6 @@ impl Clock for Scaled {
         self.start.elapsed().as_micros() as u64 * self.speed / 1000
     }
 
-    fn sleep(&self, milliseconds: u64) {
-        std::thread::sleep(std::time::Duration::from_micros(
-            milliseconds * 1000 / self.speed,
-        ));
-    }
-
     fn speed(&self) -> u64 {
         self.speed
     }
@@ -88,7 +78,7 @@ mod tests {
         assert_ne!(one, two);
         let clock = System::default();
         let before = clock.now();
-        clock.sleep(5);
+        std::thread::sleep(std::time::Duration::from_millis(5));
         assert!(clock.now() >= before + 5);
         assert_eq!(clock.speed(), 1);
     }
@@ -97,9 +87,7 @@ mod tests {
     fn a_scaled_clock_runs_faster_and_sleeps_less() {
         let clock = Scaled::new(100);
         assert_eq!(clock.speed(), 100);
-        let started = Instant::now();
-        clock.sleep(500);
-        assert!(started.elapsed().as_millis() < 100);
+        std::thread::sleep(std::time::Duration::from_millis(5));
         assert!(clock.now() >= 400);
         assert_eq!(Scaled::new(0).speed(), 1);
     }

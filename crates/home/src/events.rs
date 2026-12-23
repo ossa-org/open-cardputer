@@ -1,19 +1,23 @@
 //! The stream of `/api/changes`: server-sent events read byte by byte from the body. The first
 //! event holds all things in one line that may be larger than the memory, so it is never held as
-//! a whole: its array is split into one thing at a time, and each is read with serde into what the
-//! face needs. A thing that is too long, a thing that does not read, and things beyond the most
-//! that fit are skipped, and the rest goes on.
+//! a whole: its array is split into one thing at a time, and serde reads each one byte by byte from
+//! the body into what the face needs, so not even one thing is held as text. A thing that is too
+//! long, a thing that does not read, and things beyond the most that fit are skipped, and the rest
+//! goes on.
+
+use std::io;
 
 use open_cardputer_face::Told;
 use serde::Deserialize;
 
 use crate::http::{Fail, Http};
 
-/// The longest thing that is read, in bytes of its JSON.
-pub(crate) const THING: usize = 16 * 1024;
+/// The longest thing that is read, in bytes of its JSON. It costs time and not memory.
+pub(crate) const THING: usize = 32 * 1024;
 /// The most things that are taken from one list.
 pub(crate) const THINGS: usize = 300;
 const NAME: usize = 32;
+const FIELD: usize = 256;
 const GONE: usize = 1024;
 
 /// Where the events go.
@@ -83,6 +87,8 @@ pub(crate) struct Splitter {
     over: bool,
     pub finished: bool,
     pub buffer: Vec<u8>,
+    keep: bool,
+    size: usize,
     most: usize,
 }
 
@@ -97,7 +103,17 @@ impl Splitter {
             over: false,
             finished: false,
             buffer: Vec::new(),
+            keep: true,
+            size: 0,
             most,
+        }
+    }
+
+    /// A splitter that holds no text of an element: it only tells where one ends.
+    fn counting(most: usize) -> Self {
+        Self {
+            keep: false,
+            ..Self::new(most)
         }
     }
 
@@ -137,13 +153,16 @@ impl Splitter {
                 _ => {
                     if !self.any {
                         self.any = true;
+                        self.size = 0;
                         self.buffer.clear();
                     }
                 }
             }
         }
-        if self.buffer.len() < self.most {
+        if self.keep && self.buffer.len() < self.most {
             self.buffer.push(byte);
+        } else if !self.keep && self.size < self.most {
+            self.size += 1;
         } else {
             self.over = true;
         }
@@ -205,8 +224,128 @@ fn short_line(source: &mut dyn Source, most: usize) -> Result<Option<Vec<u8>>, F
     Ok((!over).then_some(line))
 }
 
+/// The bytes of one element of the list, for serde. It feeds each one to the splitter and ends
+/// where the element ends.
+struct Element<'a> {
+    source: &'a mut dyn Source,
+    splitter: &'a mut Splitter,
+    first: Option<u8>,
+    done: Option<Piece>,
+    fail: Option<Fail>,
+}
+
+impl Element<'_> {
+    fn step(&mut self, byte: u8) -> io::Result<()> {
+        if byte == b'\n' {
+            self.fail = Some(Fail::Broken("list"));
+            return Err(io::Error::other("line"));
+        }
+        match self.splitter.feed(byte) {
+            Ok(Piece::Nothing) if self.splitter.over => Err(io::Error::other("long")),
+            Ok(Piece::Nothing) => Ok(()),
+            Ok(piece) => {
+                self.done = Some(piece);
+                Ok(())
+            }
+            Err(fail) => {
+                self.fail = Some(fail);
+                Err(io::Error::other("list"))
+            }
+        }
+    }
+
+    /// Reads on, with no regard to the text, up to the end of the element.
+    fn finish(&mut self) -> Result<Piece, Fail> {
+        loop {
+            if let Some(piece) = self.done.take() {
+                return Ok(piece);
+            }
+            if let Some(fail) = self.fail.take() {
+                return Err(fail);
+            }
+            let byte = self.source.next()?;
+            let _ = self.step(byte);
+        }
+    }
+}
+
+impl io::Read for Element<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.done.is_some() {
+            return Ok(0);
+        }
+        if let Some(byte) = self.first.take() {
+            out[0] = byte;
+            return Ok(1);
+        }
+        let byte = match self.source.next() {
+            Ok(byte) => byte,
+            Err(fail) => {
+                self.fail = Some(fail);
+                return Err(io::Error::other("source"));
+            }
+        };
+        self.step(byte)?;
+        if self.done.is_some() && byte != b'}' {
+            return Ok(0);
+        }
+        out[0] = byte;
+        Ok(1)
+    }
+}
+
+/// The bytes of one line, for serde.
+struct Line<'a> {
+    source: &'a mut dyn Source,
+    left: usize,
+    ended: bool,
+    fail: Option<Fail>,
+}
+
+impl io::Read for Line<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.ended {
+            return Ok(0);
+        }
+        match self.source.next() {
+            Ok(b'\n') => {
+                self.ended = true;
+                Ok(0)
+            }
+            Ok(_) if self.left == 0 => Err(io::Error::other("long")),
+            Ok(byte) => {
+                self.left -= 1;
+                out[0] = byte;
+                Ok(1)
+            }
+            Err(fail) => {
+                self.fail = Some(fail);
+                Err(io::Error::other("source"))
+            }
+        }
+    }
+}
+
+/// Reads the rest of a line as one thing, byte by byte, and goes on to the end of the line.
+fn told_line(source: &mut dyn Source) -> Result<Option<Told>, Fail> {
+    let mut line = Line {
+        source,
+        left: THING,
+        ended: false,
+        fail: None,
+    };
+    let told = serde_json::from_reader::<_, Told>(&mut line).ok();
+    if let Some(fail) = line.fail.take() {
+        return Err(fail);
+    }
+    if !line.ended {
+        skip_line(line.source)?;
+    }
+    Ok(told)
+}
+
 fn things(source: &mut dyn Source, sink: &mut dyn Sink) -> Result<(), Fail> {
-    let mut splitter = Splitter::new(THING);
+    let mut splitter = Splitter::counting(THING);
     let mut taken = 0;
     let mut begun = false;
     let result = loop {
@@ -224,26 +363,40 @@ fn things(source: &mut dyn Source, sink: &mut dyn Sink) -> Result<(), Fail> {
         if splitter.finished {
             continue;
         }
-        let piece = match splitter.feed(byte) {
-            Ok(piece) => piece,
-            Err(fail) => break Err(fail),
-        };
+        let began = splitter.any;
+        if let Err(fail) = splitter.feed(byte) {
+            break Err(fail);
+        }
         if !begun && splitter.started {
             begun = true;
             if let Err(fail) = sink.begin() {
                 break Err(fail);
             }
         }
-        if piece == Piece::Element {
-            if taken < THINGS
-                && let Ok(told) = serde_json::from_slice::<Told>(&splitter.buffer)
-            {
-                taken += 1;
-                if let Err(fail) = sink.item(told) {
-                    break Err(fail);
-                }
+        if began || !splitter.any {
+            continue;
+        }
+        let mut element = Element {
+            source,
+            splitter: &mut splitter,
+            first: Some(byte),
+            done: None,
+            fail: None,
+        };
+        let told = if taken < THINGS {
+            serde_json::from_reader::<_, Told>(&mut element).ok()
+        } else {
+            None
+        };
+        let ended = element.finish();
+        if let Err(fail) = ended {
+            break Err(fail);
+        }
+        if let (Some(told), Ok(Piece::Element)) = (told, ended) {
+            taken += 1;
+            if let Err(fail) = sink.item(told) {
+                break Err(fail);
             }
-            splitter.buffer.clear();
         }
     };
     match result {
@@ -284,13 +437,18 @@ fn read(source: &mut dyn Source, sink: &mut dyn Sink) -> Result<std::convert::In
         }
         let mut name = Vec::with_capacity(8);
         name.push(first);
+        let mut seen = 1;
         let valued = loop {
             match source.next()? {
                 b':' => break true,
                 b'\n' => break false,
                 b'\r' => {}
                 byte if name.len() < 16 => name.push(byte),
-                _ => name.push(0),
+                _ => {}
+            }
+            seen += 1;
+            if seen > FIELD {
+                return Err(Fail::Long);
             }
         };
         if !valued {
@@ -313,9 +471,7 @@ fn read(source: &mut dyn Source, sink: &mut dyn Sink) -> Result<std::convert::In
             b"data" => match kind {
                 Kind::Things => things(source, sink)?,
                 Kind::Thing => {
-                    if let Some(line) = short_line(source, THING)?
-                        && let Ok(told) = serde_json::from_slice::<Told>(&line)
-                    {
+                    if let Some(told) = told_line(source)? {
                         sink.thing(told)?;
                     }
                 }
@@ -501,5 +657,30 @@ mod tests {
         let mut source = Body::new(&mut http);
         assert_eq!(follow(&mut source, &mut count), Fail::Closed);
         assert_eq!((count.items, count.ended), (20, 1));
+    }
+
+    #[test]
+    fn a_line_without_a_colon_is_bounded() {
+        let mut bytes = vec![b'a'; 100_000];
+        bytes.push(b'\n');
+        let mut source = Bytes { bytes, at: 0 };
+        let mut count = Count::default();
+        assert_eq!(follow(&mut source, &mut count), Fail::Long);
+        assert!(source.at <= FIELD + 2, "{} bytes read", source.at);
+    }
+
+    #[test]
+    fn a_thing_that_a_line_holds_is_read_without_a_buffer_and_a_long_one_is_skipped() {
+        let thing = br#"{"plugin":"x","level":"view","thing":{"id":"a","title":"A"}}"#;
+        let mut bytes = b"event: thing\ndata: ".to_vec();
+        bytes.extend_from_slice(thing);
+        bytes.extend_from_slice(b"\n\nevent: thing\ndata: {\"plugin\":\"x\",\"pad\":\"");
+        bytes.extend(std::iter::repeat_n(b'a', THING + 10));
+        bytes.extend_from_slice(b"\"}\n\nevent: thing\ndata: ");
+        bytes.extend_from_slice(thing);
+        bytes.extend_from_slice(b"\n\n");
+        let mut count = Count::default();
+        follow(&mut Bytes { bytes, at: 0 }, &mut count);
+        assert_eq!(count.things, 2);
     }
 }

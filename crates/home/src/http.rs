@@ -18,6 +18,7 @@ const SLICE: u64 = 1000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fail {
     Closed,
+    Unsent,
     Timeout,
     Stopped,
     Broken(&'static str),
@@ -222,7 +223,10 @@ impl Http {
             text.push_str(body);
         }
         self.body = Body::None;
-        self.write(text.as_bytes())?;
+        if self.write(text.as_bytes()).is_err() {
+            self.close = true;
+            return Err(Fail::Unsent);
+        }
         let result = self.head();
         if result.is_err() {
             self.close = true;

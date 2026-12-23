@@ -47,12 +47,7 @@ pub enum Level {
 
 impl<'de> Deserialize<'de> for Level {
     fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        let word = <&str>::deserialize(reader).unwrap_or("");
-        Ok(match word {
-            "manage" => Self::Manage,
-            "control" => Self::Control,
-            _ => Self::View,
-        })
+        Needed::deserialize(reader).map(|needed| needed.0.unwrap_or(Self::View))
     }
 }
 
@@ -1347,6 +1342,27 @@ mod tests {
         assert!(matches!(read::<Scalar>("-4"), Scalar::Num(n) if n == -4.0));
         assert_eq!(Scalar::Num(f64::NAN).json(), serde_json::Value::Null);
         assert_eq!(Scalar::Other.json(), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_thing_reads_the_same_from_a_text_and_byte_by_byte_from_a_stream() {
+        for text in crate::demo::things() {
+            let whole = Thing::parse(&text).expect("a thing");
+            let told: Told = serde_json::from_reader(text.as_bytes()).expect("a thing");
+            let read = told.build(&mut Pool::default()).expect("a thing");
+            assert_eq!(format!("{whole:?}"), format!("{read:?}"));
+        }
+        for (word, level) in [
+            ("view", Level::View),
+            ("control", Level::Control),
+            ("manage", Level::Manage),
+            ("owner", Level::View),
+        ] {
+            let text = format!("\"{word}\"");
+            let read: Level = serde_json::from_reader(text.as_bytes()).expect("a level");
+            assert_eq!(read, level);
+        }
+        assert_eq!(read::<Level>("[1]"), Level::View);
     }
 
     #[test]

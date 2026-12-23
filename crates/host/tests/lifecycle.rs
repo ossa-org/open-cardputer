@@ -1,10 +1,14 @@
 //! What happens to a paired client over time: a portal that restarts, a device that is removed,
 //! a token that ends, acts, words and the search for a portal.
 
+#![allow(clippy::print_stderr)]
+
 mod support;
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use open_cardputer_face::demo;
 use open_cardputer_face::{Act, Do, Key, Wish};
@@ -146,8 +150,20 @@ fn the_titles_in_the_language_of_the_person_are_asked_once_and_only_for_shown_te
     );
     let count = asked.len();
     rig.press(Key::Down);
-    rig.for_a_while(300);
-    assert!(portal.seen_of("/api/words").len() >= count);
+    let card = rig.face.current().expect("a card").title.to_string();
+    rig.until("the new card is asked", 10, |_| {
+        portal.seen_of("/api/words").len() > count
+    });
+    let latest = portal.seen_of("/api/words").pop().expect("a request").body;
+    assert!(latest.contains(&card), "{card} is not in {latest}");
+    let count = portal.seen_of("/api/words").len();
+    rig.press(Key::Up);
+    rig.for_a_while(600);
+    assert_eq!(
+        portal.seen_of("/api/words").len(),
+        count,
+        "a card that was asked is not asked again"
+    );
 }
 
 #[test]
@@ -302,7 +318,11 @@ fn a_wifi_that_is_gone_stops_the_client_and_it_comes_back_with_the_wifi() {
         before,
         "nothing goes out without the Wi-Fi"
     );
+    let streams = portal.seen_of("/api/changes").len();
     rig.online();
+    rig.until("a new stream", 20, |_| {
+        portal.seen_of("/api/changes").len() > streams
+    });
     rig.until("home again", 20, |rig| rig.screen() == "home");
 }
 
@@ -355,4 +375,170 @@ fn the_connection_of_requests_is_let_go_when_idle_and_the_next_one_gets_no_token
         1,
         "the act was refused, not sent"
     );
+}
+
+#[test]
+fn one_slow_act_is_sent_once_and_told_as_refused() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    portal.state().slow_acts = 1500;
+    rig.pass(vec![switch()]);
+    rig.for_a_while(7000);
+    assert_eq!(
+        portal.seen_of("/api/act").len(),
+        1,
+        "an act that may have arrived is not sent again"
+    );
+}
+
+#[test]
+fn an_act_after_a_cut_connection_is_never_sent_twice() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    portal.cut();
+    rig.pass(vec![switch()]);
+    rig.for_a_while(3000);
+    assert!(portal.seen_of("/api/act").len() <= 1);
+}
+
+#[test]
+fn a_face_that_sends_many_acts_while_one_is_slow_never_waits() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let portal = start();
+        let mut rig = connect(&portal);
+        portal.state().slow_acts = 1500;
+        for _ in 0..24 {
+            rig.pass(vec![switch()]);
+        }
+        let _ = done.send(());
+        std::mem::forget(rig);
+        std::mem::forget(portal);
+    });
+    assert!(
+        finished.recv_timeout(Duration::from_secs(20)).is_ok(),
+        "the face thread waited for the client"
+    );
+}
+
+#[test]
+fn a_slow_portal_and_quick_keys_never_lock_the_threads_and_the_client_can_be_dropped() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    portal.state().refuse_acts = true;
+    portal.state().slow_acts = 600;
+    let event = format!("event: thing\ndata: {}\n\n", demo::sofa(None)).into_bytes();
+    let done = Arc::new(AtomicBool::new(false));
+    let watched = Arc::clone(&done);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(25));
+        if !watched.load(Ordering::SeqCst) {
+            eprintln!("the face thread did not come back in 25 s");
+            std::process::exit(42);
+        }
+    });
+    std::thread::scope(|scope| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let halt = Arc::clone(&stop);
+        let (portal, event) = (&portal, &event);
+        scope.spawn(move || {
+            while !halt.load(Ordering::SeqCst) {
+                portal.push(event);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        for _ in 0..30 {
+            rig.pump();
+            rig.pass(vec![switch()]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rig.for_a_while(2000);
+        stop.store(true, Ordering::SeqCst);
+    });
+    done.store(true, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    drop(rig);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the client did not stop"
+    );
+}
+
+#[test]
+fn a_stream_that_ends_at_once_is_retried_with_a_growing_wait() {
+    let portal = Portal::start();
+    portal.state().events = vec![
+        things_event(&demo::things()),
+        b"event: reload\ndata: {}\n\n".to_vec(),
+    ];
+    let store = Arc::new(MemoryStore::new());
+    prefill(&store, &portal.home_key(), &portal.url(), &portal);
+    let mut rig = Rig::new_with(store);
+    rig.online();
+    rig.for_a_while(4000);
+    let streams = portal.seen_of("/api/changes").len();
+    assert!(streams <= 7, "{streams} streams in 40 s of the client");
+    assert!(streams >= 3, "{streams} streams: it gives up");
+}
+
+#[test]
+fn a_new_language_gets_its_words_asked_again() {
+    let portal = start();
+    portal.state().language = Some("pl".to_owned());
+    let mut rig = connect(&portal);
+    rig.until("words asked", 10, |_| {
+        !portal.seen_of("/api/words").is_empty()
+    });
+    rig.for_a_while(300);
+    portal.state().language = Some("de".to_owned());
+    portal.end_tokens();
+    portal.end_streams();
+    rig.until("a new session", 20, |_| {
+        portal.seen_of("/api/device/session").len() >= 2
+    });
+    rig.until("home", 10, |rig| rig.screen() == "home");
+    rig.for_a_while(1500);
+    let asked = portal.seen_of("/api/words");
+    assert!(
+        asked.iter().any(|seen| seen.body.contains("\"de\"")),
+        "no word asked in the new language"
+    );
+}
+
+#[test]
+fn a_portal_that_is_slow_with_words_while_things_change_never_stops_the_face() {
+    let portal = start();
+    portal.state().language = Some("pl".to_owned());
+    let mut rig = connect(&portal);
+    portal.state().slow_words = 800;
+    let done = Arc::new(AtomicBool::new(false));
+    let watched = Arc::clone(&done);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(25));
+        if !watched.load(Ordering::SeqCst) {
+            eprintln!("the face thread did not come back in 25 s");
+            std::process::exit(42);
+        }
+    });
+    let event = format!("event: thing\ndata: {}\n\n", demo::sofa(None)).into_bytes();
+    std::thread::scope(|scope| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let halt = Arc::clone(&stop);
+        let (portal, event) = (&portal, &event);
+        scope.spawn(move || {
+            while !halt.load(Ordering::SeqCst) {
+                portal.push(event);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        for at in 0..40 {
+            rig.pump();
+            rig.press(if at % 2 == 0 { Key::Down } else { Key::Up });
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rig.for_a_while(1500);
+        stop.store(true, Ordering::SeqCst);
+    });
+    done.store(true, Ordering::SeqCst);
+    assert_eq!(rig.screen(), "home");
 }

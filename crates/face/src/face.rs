@@ -447,6 +447,9 @@ impl Face {
     pub fn press(&mut self, key: Key, now: u64) -> Vec<Wish> {
         let mut wishes = Vec::new();
         self.state.press(key, now, &mut wishes);
+        if self.state.anchor.is_some() {
+            self.state.anchor = Some((self.state.key_of(), self.state.on_device()));
+        }
         wishes
     }
 
@@ -787,6 +790,8 @@ impl State {
                 if let Some((key, device)) = self.anchor.clone() {
                     self.at = self.place(key, device);
                 }
+                self.dirty = true;
+                self.refresh_search();
             }
             News::ListEnd => {
                 let (key, device) = self

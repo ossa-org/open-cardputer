@@ -90,6 +90,8 @@ pub struct State {
     pub refuse_acts: bool,
     pub join_refusals: Vec<&'static str>,
     pub record: bool,
+    pub slow_acts: u64,
+    pub slow_words: u64,
     pub switch_leaf_after_hellos: Option<(usize, Leaf)>,
     pub hellos: usize,
     pub events: Vec<Vec<u8>>,
@@ -154,6 +156,8 @@ pub fn new_state(first: Leaf, home: DeviceKey) -> Arc<Mutex<State>> {
         refuse_acts: false,
         join_refusals: Vec::new(),
         record: true,
+        slow_acts: 0,
+        slow_words: 0,
         switch_leaf_after_hellos: None,
         hellos: 0,
         events: Vec::new(),
@@ -504,6 +508,16 @@ pub fn dispatch(
             return Dispatch::Stream(held.events.clone(), held.chunk);
         }
         return Dispatch::Plain(401, Some(json!({ "code": "refused", "message": "no" })));
+    }
+    if path == "/api/act" || path == "/api/words" {
+        let held = state.lock().expect("state");
+        let wait = if path == "/api/act" {
+            held.slow_acts
+        } else {
+            held.slow_words
+        };
+        drop(held);
+        std::thread::sleep(Duration::from_millis(wait));
     }
     let (status, answer) = route(state, &method, &path, token.as_deref(), &body);
     Dispatch::Plain(status, answer)

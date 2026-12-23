@@ -98,6 +98,9 @@ impl Words {
     }
 
     pub fn speak(&mut self, language: Language) {
+        if language != self.language {
+            self.plugins.clear();
+        }
         self.language = language;
         self.own = FILES
             .iter()
@@ -185,6 +188,16 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_language_forgets_the_translations_of_plugins_and_the_same_one_keeps_them() {
+        let mut words = Words::new(Language::Pl);
+        words.learn([("Kitchen".to_owned(), "Kuchnia".to_owned())]);
+        words.speak(Language::Pl);
+        assert!(words.knows("Kitchen"));
+        words.speak(Language::De);
+        assert!(!words.knows("Kitchen"));
+    }
 
     fn keys(text: &str) -> Vec<String> {
         let map: BTreeMap<String, String> = serde_json::from_str(text).expect("json");

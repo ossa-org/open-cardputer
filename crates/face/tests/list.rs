@@ -88,7 +88,7 @@ fn a_thing_told_again_keeps_its_hold_and_the_place_of_the_person() {
 }
 
 #[test]
-fn a_new_list_never_holds_two_lists_of_things() {
+fn a_list_of_new_things_replaces_the_old_ones_at_its_end() {
     let mut rig = Rig::home();
     let count = rig.face.things().len();
     let texts: Vec<String> = (0..count)
@@ -119,4 +119,43 @@ fn the_first_list_shows_the_first_thing_whatever_came_first() {
         rig.face.current().map(|t| t.title.to_string()),
         whole.face.current().map(|t| t.title.to_string())
     );
+}
+
+#[test]
+fn a_person_who_moves_while_a_list_comes_stays_where_they_went() {
+    let mut rig = Rig::home();
+    let first = rig.face.current().unwrap().title.to_string();
+    rig.hear(News::ListBegin);
+    rig.hear(News::ListItem(thing(&demo::plug("Zz one", true))));
+    rig.press(Key::Down);
+    let moved = rig.face.current().unwrap().title.to_string();
+    assert_ne!(moved, first);
+    rig.hear(News::ListItem(thing(&demo::plug("Zz two", true))));
+    let after = rig.face.current().unwrap().title.to_string();
+    assert_eq!(
+        after, moved,
+        "the place of the person was taken back to the anchor"
+    );
+}
+
+#[test]
+fn a_search_still_finds_the_right_thing_while_a_list_comes() {
+    let mut rig = Rig::home();
+    let titles: Vec<String> = rig
+        .face
+        .things()
+        .iter()
+        .map(|t| t.title.to_string())
+        .collect();
+    let target = titles.last().unwrap().clone();
+    rig.hear(News::ListBegin);
+    let c = target.chars().next().unwrap();
+    rig.press(Key::Char(c));
+    for ch in target.chars().skip(1).take(4) {
+        rig.press(Key::Char(ch));
+    }
+    rig.hear(News::ListItem(thing(&demo::plug("Aaa first", true))));
+    rig.press(Key::Ok);
+    let got = rig.face.current().unwrap().title.to_string();
+    assert_eq!(got, target, "OK on the search took another thing");
 }

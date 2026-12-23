@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use open_cardputer_face::{Act, Do, Key, Wish};
+use open_cardputer_face::{Act, Do, Key, Level, Wish};
 use open_cardputer_home::ports::{Dial, Slot, Store};
 use open_cardputer_host::Rustls;
 use serde_json::{Value, json};
@@ -333,6 +333,38 @@ fn a_device_pairs_with_the_real_portal_reads_acts_and_is_removed() {
             ceiling["thing"]["values"]["brightness"], 33,
             "the act reached the plugin"
         );
+        for _ in 0..4 {
+            if rig
+                .face
+                .current()
+                .is_some_and(|thing| &*thing.id == "ceiling")
+            {
+                break;
+            }
+            rig.press(Key::Down);
+            rig.for_a_while(400);
+        }
+        let current = rig.face.current().expect("a card");
+        assert_eq!(&*current.id, "ceiling");
+        assert_eq!(current.level, Level::Control);
+        rig.press(Key::Right);
+        rig.for_a_while(1500);
+        let all = call(
+            portal.port,
+            "GET",
+            "/api/things",
+            &portal.cookies,
+            b"",
+            "text/plain",
+        )
+        .expect("things");
+        let all: Value = serde_json::from_slice(&all.body).expect("json");
+        let now = all
+            .as_array()
+            .and_then(|all| all.iter().find(|item| item["thing"]["id"] == "ceiling"))
+            .and_then(|item| item["thing"]["values"]["brightness"].as_f64())
+            .expect("a brightness");
+        assert!(now > 33.0, "a key changed nothing: {now}");
     }
     let listed = portal.json("GET", "/api/devices", &Value::Null);
     let listed: Value = serde_json::from_slice(&listed.body).expect("json");

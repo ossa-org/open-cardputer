@@ -71,8 +71,8 @@ pub struct Rig {
 
 pub const SPEED: u64 = 10;
 
-/// Stacks that a debug build of a test is happy with. The numbers for the device are measured in
-/// `stacks.rs`.
+/// Stacks that a debug build of a test is happy with. The stacks of the device are in
+/// `Config::default()`, and `memory.rs` runs with them in a release build.
 pub fn roomy() -> Config {
     Config {
         search_stack: 512 * 1024,

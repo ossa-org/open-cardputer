@@ -2,6 +2,7 @@
 //! face wishes. It has one of the two connections of the client, and the stream has the other.
 
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
@@ -13,11 +14,12 @@ use crate::find;
 use crate::link::{Admitted, Env, Link, Nonce, Target, Trouble};
 use crate::ports::{Ports, Slot};
 use crate::runtime::{Command, Heard, Inbox};
-use crate::stream::{Ended, Follow, Why};
+use crate::stream::{Ended, Follow, Orders, Why, push};
 use crate::words;
 
 const PAUSE: u64 = 2000;
 const IDLE: u64 = 5000;
+const LIVED: u64 = 30_000;
 const SEARCH_AGAIN: u64 = 10_000;
 const FIRST: u64 = 1000;
 const LONGEST: u64 = 30_000;
@@ -92,7 +94,7 @@ pub struct Requests {
     env: Env,
     inbox: Receiver<Inbox>,
     told: SyncSender<Heard>,
-    follow: SyncSender<Follow>,
+    follow: Arc<Orders>,
     key: Option<DeviceKey>,
     kept: Option<(HomeKey, Target)>,
     online: Option<Ipv4Addr>,
@@ -104,7 +106,9 @@ pub struct Requests {
     failures: u32,
     lost: bool,
     strange: bool,
+    unsaved: bool,
     used: u64,
+    followed: u64,
     shown: Option<Vec<(String, String)>>,
 }
 
@@ -119,7 +123,7 @@ impl Requests {
         env: Env,
         inbox: Receiver<Inbox>,
         told: SyncSender<Heard>,
-        follow: SyncSender<Follow>,
+        follow: Arc<Orders>,
     ) -> Self {
         Self {
             env,
@@ -137,7 +141,9 @@ impl Requests {
             failures: 0,
             lost: false,
             strange: false,
+            unsaved: false,
             used: 0,
+            followed: 0,
             shown: None,
         }
     }
@@ -151,7 +157,7 @@ impl Requests {
     }
 
     fn tell(&self, heard: Heard) {
-        let _ = self.told.send(heard);
+        let _ = push(&self.told, heard, &self.env.stop);
     }
 
     fn later(&mut self, milliseconds: u64) {
@@ -440,17 +446,30 @@ impl Requests {
         }
     }
 
+    /// Keeps the key, the address and the home, the home last: a pairing is there only when all of
+    /// it is. Each write is tried three times, and what still fails is tried again with the next
+    /// session, so a store that is full for a while does not lose the pairing at the next start.
+    fn save(&mut self) {
+        if !self.unsaved {
+            return;
+        }
+        let Some((home, target)) = self.kept.clone() else {
+            return;
+        };
+        let secret = self.key.as_ref().map(DeviceKey::secret);
+        let home = crypto::unhex(home.text(), 33).unwrap_or_default();
+        let store = &self.env.ports.store;
+        let write = |slot, bytes: &[u8]| (0..3).any(|_| store.write(slot, bytes).is_ok());
+        let kept = secret.is_none_or(|secret| write(Slot::Key, &secret))
+            && write(Slot::Address, target.id().as_bytes())
+            && write(Slot::Home, &home);
+        self.unsaved = !kept;
+    }
+
     fn paired(&mut self, admitted: Admitted, target: &Target, home: HomeKey, link: Option<Link>) {
-        let _ = self.env.ports.store.write(
-            Slot::Home,
-            &crypto::unhex(home.text(), 33).unwrap_or_default(),
-        );
-        let _ = self
-            .env
-            .ports
-            .store
-            .write(Slot::Address, target.id().as_bytes());
-        self.kept = Some((home, target.clone()));
+        self.kept = Some((home.clone(), target.clone()));
+        self.unsaved = true;
+        self.save();
         self.link = link;
         self.tell(Heard::Paired);
         self.admitted(admitted);
@@ -459,6 +478,7 @@ impl Requests {
     fn admitted(&mut self, admitted: Admitted) {
         self.strange = false;
         self.used = self.now();
+        self.save();
         let Admitted {
             token,
             seconds,
@@ -475,12 +495,12 @@ impl Requests {
         self.mode = Mode::Connected;
         self.lost = false;
         self.failures = 0;
-        self.backoff.reset();
-        let renew = (seconds * 900).max(1000);
+        let renew = seconds.saturating_mul(900).clamp(1000, 86_400_000);
         self.later(renew);
         if let Some((home, target)) = self.kept.clone() {
             let epoch = self.env.bump();
-            let _ = self.follow.send(Follow {
+            self.followed = self.now();
+            self.follow.put(Follow {
                 target,
                 token,
                 home,
@@ -579,12 +599,17 @@ impl Requests {
         if ended.epoch != self.env.epoch() || !matches!(self.mode, Mode::Connected) {
             return;
         }
+        let lived = self.now().saturating_sub(self.followed) >= LIVED;
+        if lived {
+            self.backoff.reset();
+        }
         match ended.why {
             Why::Stranger => self.stranger(),
             Why::Unauthorized => {
                 self.session = None;
                 self.mode = Mode::Connecting;
-                self.later(0);
+                let wait = if lived { 0 } else { self.backoff.step() };
+                self.later(wait);
             }
             Why::Failed => {
                 self.session = None;
@@ -648,7 +673,7 @@ impl Requests {
         path: &str,
         body: Option<&str>,
     ) -> Result<(u16, Vec<u8>), Trouble> {
-        self.ensure_link()?;
+        self.ensure_link().map_err(unsent)?;
         let (home, _) = self.kept.clone().ok_or(Trouble::NotPaired)?;
         let token = self
             .session
@@ -658,9 +683,10 @@ impl Requests {
         let link = self
             .link
             .as_mut()
-            .ok_or(Trouble::Net(crate::http::Fail::Closed))?;
+            .ok_or(Trouble::Net(crate::http::Fail::Unsent))?;
         let result = link
             .vouch(&self.env, &home)
+            .map_err(unsent)
             .and_then(|()| link.with_token(&self.env, method, path, &token, body));
         if result.is_err() || self.link.as_ref().is_some_and(|link| !link.reusable()) {
             self.link = None;
@@ -668,11 +694,14 @@ impl Requests {
         result
     }
 
+    /// A request with the token. It is sent again after a failure only when `again` says that doing
+    /// it twice is harmless, or when the request surely never reached the portal, or after a 401.
     fn authed(
         &mut self,
         method: &str,
         path: &str,
         body: Option<&str>,
+        again: bool,
     ) -> Result<(u16, Vec<u8>), Trouble> {
         let mut last = Trouble::Unauthorized;
         for _ in 0..3 {
@@ -696,7 +725,9 @@ impl Requests {
                     self.stranger();
                     return Err(Trouble::Stranger);
                 }
-                Err(trouble @ (Trouble::Net(_) | Trouble::Unchecked)) => last = trouble,
+                Err(trouble @ Trouble::Net(crate::http::Fail::Unsent)) => last = trouble,
+                Err(trouble @ (Trouble::Net(_) | Trouble::Unchecked)) if again => last = trouble,
+                Err(trouble @ Trouble::Unchecked) => last = trouble,
                 other => return other,
             }
         }
@@ -721,7 +752,7 @@ impl Requests {
         if !matches!(self.mode, Mode::Connected) {
             return refused(self);
         }
-        match self.authed("POST", "/api/act", Some(&body)) {
+        match self.authed("POST", "/api/act", Some(&body), false) {
             Ok((status, _)) if (200..300).contains(&status) => {}
             _ => refused(self),
         }
@@ -729,10 +760,11 @@ impl Requests {
 
     fn words(&mut self, language: &str, wanted: &[(String, String)]) {
         if !matches!(self.mode, Mode::Connected) {
+            self.tell(Heard::NotAsked(wanted.to_vec()));
             return;
         }
         for body in words::bodies(language, wanted) {
-            match self.authed("POST", "/api/words", Some(&body)) {
+            match self.authed("POST", "/api/words", Some(&body), true) {
                 Ok((200, text)) => {
                     let list = words::answers(&text);
                     if !list.is_empty() {
@@ -740,9 +772,21 @@ impl Requests {
                     }
                 }
                 Ok(_) => {}
-                Err(_) => return,
+                Err(_) => {
+                    self.tell(Heard::NotAsked(wanted.to_vec()));
+                    return;
+                }
             }
         }
+    }
+}
+
+/// A failure before the request was sent whole means that the portal has not seen it.
+fn unsent(trouble: Trouble) -> Trouble {
+    match trouble {
+        Trouble::Net(crate::http::Fail::Stopped) => trouble,
+        Trouble::Net(_) => Trouble::Net(crate::http::Fail::Unsent),
+        other => other,
     }
 }
 

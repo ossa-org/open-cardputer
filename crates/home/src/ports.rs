@@ -63,9 +63,6 @@ pub trait Clock: Send + Sync {
     /// Milliseconds since the start.
     fn now(&self) -> u64;
 
-    /// Waits.
-    fn sleep(&self, milliseconds: u64);
-
     /// How many milliseconds of this clock pass in one real millisecond. It is 1 for any real clock;
     /// only a test that runs its time faster says otherwise.
     fn speed(&self) -> u64 {
