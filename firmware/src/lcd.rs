@@ -1,5 +1,5 @@
 //! The screen: an ST7789V2 behind SPI at 40 MHz. The commands and the numbers are those that M5GFX
-//! sends to the Cardputer ADV (see `docs/hardware.md`). A frame goes out in bands of 15 rows
+//! sends to the Cardputer (see `docs/hardware.md`). A frame goes out in bands of 15 rows
 //! through one buffer of 7,200 bytes that is also what the DMA reads, because the chip wants the
 //! high byte of a pixel first and the canvas holds pixels in the order of the processor.
 

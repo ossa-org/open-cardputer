@@ -1,6 +1,6 @@
 # Open Cardputer
 
-Open Cardputer is a remote for [Open Home](https://github.com/ossa-org/open-home) on the M5Stack Cardputer ADV: a screen of 240 by 135 pixels, 56 keys and no touch. The map of the system is [ARCHITECTURE.md](ARCHITECTURE.md). The look is [docs/design/mockup.html](docs/design/mockup.html), and the pictures of the code are in `docs/screens`.
+Open Cardputer is a remote for [Open Home](https://github.com/ossa-org/open-home) on the M5Stack Cardputer and the Cardputer ADV: a screen of 240 by 135 pixels, 56 keys and no touch. The map of the system is [ARCHITECTURE.md](ARCHITECTURE.md). The look is [docs/design/mockup.html](docs/design/mockup.html), and the pictures of the code are in `docs/screens`.
 
 ## Map
 

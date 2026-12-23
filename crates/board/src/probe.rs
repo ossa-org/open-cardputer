@@ -15,6 +15,7 @@ pub const MARKER: &str = "open-cardputer-probe";
 pub const MAGIC: &[u8; 8] = b"OCPROBE1";
 pub const MAX_TEXT: usize = 64;
 pub const LOCKED_PIXEL: u16 = 0x2104;
+const PIECE: usize = 192;
 
 /// What the computer can ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,10 +63,26 @@ fn address(target: &str) -> Result<(String, u16), &'static str> {
     }
 }
 
-/// The answer to `mem`: the line of memory, and whether Wi-Fi is up. Public numbers only.
-pub fn memory(line: &str, wifi: bool, failed: &[&str]) -> String {
+/// What the screen thread knows about the parts it owns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Health {
+    /// The last reading of the battery pin.
+    pub millivolts: Option<u32>,
+    /// The longest round of the loop. A key that is shorter than this can be missed on a keyboard
+    /// that has no queue of its own.
+    pub longest_ms: u64,
+}
+
+/// The answer to `mem`: the line of memory, whether Wi-Fi is up, the battery and the longest round
+/// of the loop. Public numbers only.
+pub fn memory(line: &str, wifi: bool, health: Health, failed: &[&str]) -> String {
     let wifi = if wifi { "up" } else { "down" };
-    format!("ok {line} wifi={wifi} {}\n", failed_list(failed))
+    let battery = health.millivolts.unwrap_or(0);
+    format!(
+        "ok {line} wifi={wifi} battery={battery}mV loop={}ms {}\n",
+        health.longest_ms,
+        failed_list(failed)
+    )
 }
 
 /// The answer to `tls`: the SHA-256 of the leaf certificate of that connection in hex, whether the
@@ -106,36 +123,40 @@ fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn runs(pixels: &[u16]) -> impl Iterator<Item = (u8, u16)> + '_ {
-    let mut at = 0;
+fn runs(pixels: impl Iterator<Item = u16>) -> impl Iterator<Item = (u8, u16)> {
+    let mut pixels = pixels.peekable();
     std::iter::from_fn(move || {
-        let first = *pixels.get(at)?;
+        let first = pixels.next()?;
         let mut count = 1;
-        while count < 255 && pixels.get(at + count) == Some(&first) {
+        while count < u8::MAX && pixels.next_if_eq(&first).is_some() {
             count += 1;
         }
-        at += count;
-        Some((count as u8, first))
+        Some((count, first))
     })
 }
 
 /// Gives the frame of a picture of `WIDTH` by `HEIGHT` pixels to `sink` in pieces, so that no
 /// second buffer is needed. A picture of another size is not sent.
-pub fn encode(pixels: &[u16], mut sink: impl FnMut(&[u8])) -> bool {
+pub fn encode(pixels: &[u16], sink: impl FnMut(&[u8])) -> bool {
     if pixels.len() != WIDTH * HEIGHT {
         return false;
     }
-    let length = runs(pixels).count() * 3;
+    send(pixels.iter().copied(), sink);
+    true
+}
+
+fn send(pixels: impl Iterator<Item = u16> + Clone, mut sink: impl FnMut(&[u8])) {
+    let length = runs(pixels.clone()).count() * 3;
     sink(MAGIC);
     sink(&(WIDTH as u16).to_le_bytes());
     sink(&(HEIGHT as u16).to_le_bytes());
     sink(&(length as u32).to_le_bytes());
     let mut crc = 0;
-    let mut piece = Vec::with_capacity(192);
+    let mut piece = Vec::with_capacity(PIECE);
     for (count, pixel) in runs(pixels) {
         piece.push(count);
         piece.extend_from_slice(&pixel.to_le_bytes());
-        if piece.len() >= 189 {
+        if piece.len() + 3 > PIECE {
             crc = crc32(crc, &piece);
             sink(&piece);
             piece.clear();
@@ -144,7 +165,6 @@ pub fn encode(pixels: &[u16], mut sink: impl FnMut(&[u8])) -> bool {
     crc = crc32(crc, &piece);
     sink(&piece);
     sink(&crc.to_le_bytes());
-    true
 }
 
 /// Whether a password was typed over the line, so that the firmware does not keep it. The device
@@ -174,10 +194,10 @@ impl Typed {
     }
 }
 
-/// The picture that stands for a screen that must not leave.
+/// The picture that stands for a screen that must not leave. It is never held as a whole: the
+/// device has no free block of that size.
 pub fn locked(sink: impl FnMut(&[u8])) {
-    let grey = vec![LOCKED_PIXEL; WIDTH * HEIGHT];
-    encode(&grey, sink);
+    send(std::iter::repeat_n(LOCKED_PIXEL, WIDTH * HEIGHT), sink);
 }
 
 /// What a command is answered with, before the frame of a picture.
@@ -249,12 +269,20 @@ mod tests {
         assert_eq!(parse("mem"), Ok(Command::Mem));
         assert!(parse("mem 1").is_err());
         assert_eq!(
-            memory("mem free=1", true, &[]),
-            "ok mem free=1 wifi=up failed=none\n"
+            memory(
+                "mem free=1",
+                true,
+                Health {
+                    millivolts: Some(2050),
+                    longest_ms: 40
+                },
+                &[]
+            ),
+            "ok mem free=1 wifi=up battery=2050mV loop=40ms failed=none\n"
         );
         assert_eq!(
-            memory("mem free=1", false, &["keys", "lcd"]),
-            "ok mem free=1 wifi=down failed=keys,lcd\n"
+            memory("mem free=1", false, Health::default(), &["keys", "lcd"]),
+            "ok mem free=1 wifi=down battery=0mV loop=0ms failed=keys,lcd\n"
         );
     }
 

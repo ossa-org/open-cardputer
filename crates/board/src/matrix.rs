@@ -1,6 +1,9 @@
-//! The key matrix of the Cardputer ADV. The TCA8418 numbers its keys by its own rows and columns,
-//! and M5Stack remaps them to the grid of the printed keyboard, 14 columns by 4 rows. This is that
-//! remap (`TCA8418KeyboardReader::get_key_event_raw` and `remap` in M5Cardputer).
+//! From the wiring of the keys to the grid of the printed keyboard, 14 columns by 4 rows.
+//!
+//! On the Cardputer ADV a TCA8418 numbers the keys by its own rows and columns, and `decode` is the
+//! remap of M5Stack (`TCA8418KeyboardReader::get_key_event_raw` and `remap` in M5Cardputer). On the
+//! Cardputer the keys are wired to the pins: a decoder pulls one of 8 lines low and 7 wires are
+//! read, and `Scan` is the map of `IOMatrixKeyboardReader::update` with a wait for a steady key.
 
 pub const COLUMNS: u8 = 14;
 pub const ROWS: u8 = 4;
@@ -43,9 +46,123 @@ pub fn decode(raw: u8) -> Option<Event> {
     })
 }
 
+pub const LINES: usize = 8;
+pub const WIRES: usize = 7;
+
+/// The key where a line of the decoder and a wire cross.
+fn place(line: usize, wire: usize) -> Position {
+    Position {
+        x: (wire * 2) as u8 + u8::from(line < 4),
+        y: 3 - (line % 4) as u8,
+    }
+}
+
+/// The keys that are down on a keyboard that is wired to the pins. A key counts once two readings
+/// in a row agree on it, so that a contact that bounces is one press.
+#[derive(Debug, Default)]
+pub struct Scan {
+    before: [u8; LINES],
+    down: [u8; LINES],
+}
+
+impl Scan {
+    /// Whether the last reading saw a change that the next one has to agree on.
+    pub fn waits(&self) -> bool {
+        self.before != self.down
+    }
+
+    /// Takes one reading, a byte for each line with a bit for each wire that is pressed, and gives
+    /// what changed.
+    pub fn feed(&mut self, seen: [u8; LINES]) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (line, now) in seen.into_iter().enumerate() {
+            let steady = !(now ^ self.before[line]);
+            let changed = (now ^ self.down[line]) & steady;
+            for wire in (0..WIRES).filter(|wire| changed & (1 << wire) != 0) {
+                let position = place(line, wire);
+                events.push(if now & (1 << wire) != 0 {
+                    Event::Press(position)
+                } else {
+                    Event::Release(position)
+                });
+            }
+            self.down[line] ^= changed;
+            self.before[line] = now;
+        }
+        events
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pressed(line: usize, wire: usize) -> [u8; LINES] {
+        let mut seen = [0; LINES];
+        seen[line] = 1 << wire;
+        seen
+    }
+
+    #[test]
+    fn a_key_on_the_pins_goes_down_and_up_once() {
+        let mut scan = Scan::default();
+        let key = Position { x: 11, y: 3 };
+        assert!(!scan.waits());
+        assert_eq!(scan.feed(pressed(0, 5)), []);
+        assert!(scan.waits());
+        assert_eq!(scan.feed(pressed(0, 5)), [Event::Press(key)]);
+        assert!(!scan.waits());
+        assert_eq!(scan.feed(pressed(0, 5)), []);
+        assert_eq!(scan.feed([0; LINES]), []);
+        assert_eq!(scan.feed([0; LINES]), [Event::Release(key)]);
+        assert_eq!(scan.feed([0; LINES]), []);
+    }
+
+    #[test]
+    fn a_contact_that_bounces_is_one_press() {
+        let mut scan = Scan::default();
+        let mut events = Vec::new();
+        for down in [true, false, true, true, false, true, true, true] {
+            events.extend(scan.feed(if down { pressed(4, 0) } else { [0; LINES] }));
+        }
+        assert_eq!(events, [Event::Press(Position { x: 0, y: 3 })]);
+    }
+
+    #[test]
+    fn two_keys_at_once_are_two_presses() {
+        let mut scan = Scan::default();
+        let mut seen = pressed(5, 0);
+        seen[1] = 1;
+        scan.feed(seen);
+        assert_eq!(
+            scan.feed(seen),
+            [
+                Event::Press(Position { x: 1, y: 2 }),
+                Event::Press(Position { x: 0, y: 2 })
+            ]
+        );
+    }
+
+    #[test]
+    fn every_crossing_of_the_pins_is_a_distinct_key_of_the_grid() {
+        let mut seen = std::collections::HashSet::new();
+        for line in 0..LINES {
+            for wire in 0..WIRES {
+                let position = place(line, wire);
+                assert!(position.x < COLUMNS && position.y < ROWS);
+                assert!(seen.insert(position), "{line} {wire}");
+            }
+        }
+        assert_eq!(seen.len(), 56);
+    }
+
+    #[test]
+    fn the_corners_of_the_pins_are_those_of_m5stack() {
+        assert_eq!(place(7, 0), Position { x: 0, y: 0 });
+        assert_eq!(place(3, 6), Position { x: 13, y: 0 });
+        assert_eq!(place(4, 0), Position { x: 0, y: 3 });
+        assert_eq!(place(0, 6), Position { x: 13, y: 3 });
+    }
 
     #[test]
     fn nothing_is_nothing() {

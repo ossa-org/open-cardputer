@@ -1,5 +1,6 @@
-//! The pins and the chip addresses of the Cardputer ADV (K132-Adv), as `docs/hardware.md` lists
-//! them with their sources. A test keeps two roles from sharing a pin.
+//! The pins and the chip addresses of the Cardputer and the Cardputer ADV, as `docs/hardware.md`
+//! lists them with their sources. The two differ in the keyboard only. A test keeps two roles of
+//! one device from sharing a pin.
 
 pub const LCD_SCLK: u8 = 36;
 pub const LCD_MOSI: u8 = 35;
@@ -13,6 +14,13 @@ pub const I2C_SCL: u8 = 9;
 pub const KEYBOARD_INT: u8 = 11;
 pub const KEYBOARD_ADDRESS: u8 = 0x34;
 pub const I2C_HZ: u32 = 400_000;
+pub const SOUND_ADDRESS: u8 = 0x18;
+pub const MOTION_ADDRESSES: [u8; 2] = [0x68, 0x69];
+
+/// The pins that choose a line of the decoder of the Cardputer, the lowest bit first.
+pub const KEYBOARD_SELECT: [u8; 3] = [8, 9, 11];
+/// The wires that are read on the Cardputer, low while a key is pressed.
+pub const KEYBOARD_WIRES: [u8; 7] = [13, 15, 3, 4, 5, 6, 7];
 
 pub const BATTERY: u8 = 10;
 pub const BATTERY_DIVIDER: u32 = 2;
@@ -49,6 +57,14 @@ mod tests {
             for (b, other) in &ROLES[i + 1..] {
                 assert_ne!(pin, other, "{a} and {b}");
             }
+        }
+    }
+
+    #[test]
+    fn the_keyboard_of_the_cardputer_shares_pins_with_the_bus_of_the_adv_only() {
+        assert_eq!(KEYBOARD_SELECT, [I2C_SDA, I2C_SCL, KEYBOARD_INT]);
+        for wire in KEYBOARD_WIRES {
+            assert!(ROLES.iter().all(|(_, pin)| *pin != wire), "{wire}");
         }
     }
 

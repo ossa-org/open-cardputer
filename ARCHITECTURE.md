@@ -122,7 +122,7 @@ The sizes come from `scripts/build.sh`, `scripts/build.sh --probe` and `scripts/
 
 ### Memory budget
 
-Every number is marked: **built** is read from the image or the sdkconfig, **calculated** comes from the configuration and the sources by hand, and **measured** comes from a test on a computer. Nothing here is measured on the chip yet.
+Every number is marked: **built** is read from the image or the sdkconfig, **calculated** comes from the configuration and the sources by hand, and **measured** comes from a test on a computer. What was measured on the chip is in [docs/hardware.md](docs/hardware.md#seen-on-a-device): with the made-up home and the radio on, 136 KB of heap are free, 78 KB of them in one block. The client, its two threads and TLS come on top of that and were not measured.
 
 | What | Bytes | How |
 | --- | --- | --- |

@@ -1,4 +1,4 @@
-//! The program of the Cardputer ADV. `main` starts the threads with fixed stacks and then only
+//! The program of the Cardputer and the Cardputer ADV. `main` starts the threads with fixed stacks and then only
 //! watches: the screen thread owns the face, the keys, the panel and the battery, the Wi-Fi thread
 //! owns the radio, the two threads of the client of Open Home own the network, and this one logs
 //! how much memory is left. Updates go over USB only. With the feature `demo` there is no client:
