@@ -21,7 +21,7 @@ for argument in "$@"; do
 done
 
 command -v docker >/dev/null || { echo "docker is needed" >&2; exit 4; }
-mkdir -p "$ROOT/dist"
+mkdir -p "$ROOT/dist" "$ROOT/firmware/target" "$ROOT/firmware/.embuild"
 
 git_mount=()
 if [ -f "$ROOT/.git" ]; then
