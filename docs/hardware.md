@@ -78,9 +78,11 @@ On a Cardputer with a StampS3A, with the test build over USB:
 | Acts | OK switches a lamp on and the arrow makes it brighter, and the portal has the new values |
 | A portal that restarts | `No connection`, and the home again within 15 s |
 | A restart of the device | the home again after 10 s, without a person |
-| A device that is removed in the portal | it leaves the home within 25 s with Open Home 0.2.0, which looks every 15 s whether a stream is still allowed. A later portal ends the stream at once. The device then waits to be added there again. Not measured on the device yet |
+| A device that is removed in the portal | it leaves the home within 25 s with Open Home 0.2.0, which looks every 15 s whether a stream is still allowed. Open Home 0.2.1 ends the stream at once, and the owner saw the device leave and added it again |
 | Heap with a paired home of two things | 115 KB free with the stream open, 85 KB with both connections, 73 KB at the lowest. The largest block was 32 KB at the least |
-| Stacks, bytes never used | `ui` 13,408, `net` 5,084, `home-requests` 7,128, `home-stream` 10,084, main 2,328 |
+| Heap with a real home, version 0.1.0 | 113 KB free with the stream open, 83 KB with both connections, 77 KB at the lowest in the first minute. The largest block was 32 KB |
+| Changes in a real home, version 0.1.0 | the owner switched and dimmed lamps quickly and moved through the palette, and nothing jumped back |
+| Stacks, bytes never used | `ui` 13,080, `net` 5,060, `home-requests` 5,504, `home-stream` 8,764, main 2,392, with version 0.1.0 and a real home |
 | Battery pin | 2085 mV with the cable in, which is 4.17 V at the cell |
 | Heap with the radio on and no connection | 136 KB free, 78 KB in one block. It was 80 KB and 38 KB before the code of Wi-Fi, FreeRTOS and the heap moved from RAM to flash and the data cache went to 16 KB |
 | Longest round of the loop | 61 ms while a screen of the setup is drawn, up to 201 ms in the home. A very short press in that time can be missed |

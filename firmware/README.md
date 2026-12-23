@@ -49,7 +49,7 @@ The image is `dist/open-cardputer.bin` unless you name another. The first flash 
 
 It uses `espflash`, then `esptool`, then `uvx --from esptool esptool`, whichever is there first, and says what to do if none is. An update goes over USB and nowhere else: the program has no way to take code from the network.
 
-An image whose partition table marks a partition as encrypted is always refused, whatever it is called, because this program does not use flash encryption and flashing such an image could burn eFuses for good. The script reads the partition table inside the image. It cannot see an image that was made some other way, so flash only images that `scripts/build.sh` made. `build.sh` mounts the repository read-only, without `.git`, and can write only `dist/`.
+An image whose partition table marks a partition as encrypted is always refused, whatever it is called, because this program does not use flash encryption and flashing such an image could burn eFuses for good. The script reads the partition table inside the image. It cannot see an image that was made some other way, so flash only images of a [release](https://github.com/ossa-org/open-cardputer/releases) or that `scripts/build.sh` made. `build.sh` mounts the repository read-only, without `.git`, and can write only `dist/`.
 
 ## The test build
 
