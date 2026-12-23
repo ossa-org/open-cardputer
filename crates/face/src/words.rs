@@ -106,14 +106,24 @@ impl Words {
             .unwrap_or_default();
     }
 
-    /// Takes the translations that the runtime brings for texts of plugins.
+    /// Takes the translations that the runtime brings for texts of plugins, besides the ones that it
+    /// brought before.
     pub fn learn(&mut self, translations: impl IntoIterator<Item = (String, String)>) {
-        self.plugins = translations
+        let new: Vec<(Box<str>, Box<str>)> = translations
             .into_iter()
             .filter(|(english, _)| english.len() <= crate::model::MAX_TEXT)
             .take(MAX_TRANSLATIONS)
             .map(|(english, other)| (english.into(), crate::model::short(&other)))
             .collect();
+        if self.plugins.len() + new.len() > MAX_TRANSLATIONS {
+            self.plugins.clear();
+        }
+        self.plugins.extend(new);
+    }
+
+    /// Whether a text of a plugin has a translation.
+    pub fn knows(&self, text: &str) -> bool {
+        self.plugins.contains_key(text)
     }
 
     /// A word of the interface. The English text is the key.

@@ -55,5 +55,8 @@
   "Thu": "Чт",
   "Fri": "Пт",
   "Sat": "Сб",
-  "Sun": "Вс"
+  "Sun": "Вс",
+  "Not your home": "Это не ваш дом",
+  "Esc to forget it": "Esc, чтобы забыть",
+  "Address of Open Home": "Адрес Open Home"
 }

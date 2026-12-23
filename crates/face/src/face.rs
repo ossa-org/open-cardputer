@@ -13,7 +13,7 @@ use crate::draw::{Card, Pen};
 use crate::facet::Facet;
 use crate::icons::Icon;
 use crate::look::{self, Ctx, HUES, Look, TONE_SATURATION};
-use crate::model::{Input, Palette, Pool, Range, Shape, Thing, Unit, Value};
+use crate::model::{Input, Palette, Pool, Range, Shape, Thing, Told, Unit, Value};
 use crate::text::Type;
 use crate::words::{Language, Words, plain};
 
@@ -75,6 +75,8 @@ pub enum News {
     Waiting,
     Code(String),
     Paired,
+    Unpaired,
+    Stranger,
     Things(Vec<Thing>),
     Thing(Thing),
     Gone {
@@ -202,6 +204,10 @@ enum Screen {
         selected: usize,
     },
     NoHome,
+    Address {
+        text: String,
+    },
+    Stranger,
     Waiting,
     Code(String),
     Paired,
@@ -390,6 +396,44 @@ impl Face {
         Thing::parse_in(json, &mut self.state.pool)
     }
 
+    /// Builds a thing that was read on another thread, sharing what repeats with the others. It fails
+    /// for a thing whose id or plugin is too long to be asked for.
+    pub fn build(&mut self, told: Told) -> Result<Thing, serde_json::Error> {
+        told.build(&mut self.state.pool)
+    }
+
+    /// The texts of the thing on the card that a plugin wrote and that have no translation yet, each
+    /// with the id of its plugin. A runtime asks the portal for them.
+    pub fn unheard(&self) -> Vec<(String, String)> {
+        let s = &self.state;
+        let Some(thing) = s.things.get(s.at) else {
+            return Vec::new();
+        };
+        let mut texts: Vec<&str> = vec![&thing.title];
+        texts.extend(thing.area.as_deref());
+        for prop in &thing.props {
+            texts.extend(prop.title.as_deref());
+            if let Shape::Choice(options) = &prop.shape {
+                texts.extend(options.iter().filter_map(|c| c.title.as_deref()));
+            }
+        }
+        for action in &thing.actions {
+            texts.push(&action.title);
+            if let Input::Choice { title, options, .. } = &action.input {
+                texts.extend(title.as_deref());
+                texts.extend(options.iter().filter_map(|c| c.title.as_deref()));
+            }
+        }
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        for text in texts {
+            let pair = (thing.plugin.to_string(), text.to_owned());
+            if !text.is_empty() && !s.words.knows(text) && !wanted.contains(&pair) {
+                wanted.push(pair);
+            }
+        }
+        wanted
+    }
+
     /// A key was pressed, or repeated while it is held.
     pub fn press(&mut self, key: Key, now: u64) -> Vec<Wish> {
         let mut wishes = Vec::new();
@@ -456,6 +500,14 @@ impl Face {
         usize::from(self.state.card(self.state.at).at)
     }
 
+    /// The pairing code on the screen, as the person types it at the portal.
+    pub fn code(&self) -> Option<&str> {
+        match &self.state.screen {
+            Screen::Code(code) => Some(code),
+            _ => None,
+        }
+    }
+
     /// The name of the screen, for tests and logs.
     pub fn screen(&self) -> &'static str {
         let s = &self.state;
@@ -468,6 +520,8 @@ impl Face {
             Screen::Joining(_) => "joining",
             Screen::Homes { .. } => "homes",
             Screen::NoHome => "no-home",
+            Screen::Address { .. } => "address",
+            Screen::Stranger => "stranger",
             Screen::Waiting => "waiting",
             Screen::Code(_) => "code",
             Screen::Paired => "paired",
@@ -630,7 +684,7 @@ impl State {
                 for home in &mut list {
                     home.name = crate::model::short(&home.name).into();
                 }
-                if self.in_setup() {
+                if self.in_setup() && !matches!(self.screen, Screen::Address { .. }) {
                     if list.len() == 1 {
                         wishes.push(Wish::Pair {
                             home: list.remove(0).id,
@@ -648,6 +702,21 @@ impl State {
             News::Waiting => self.screen = Screen::Waiting,
             News::Code(code) => self.screen = Screen::Code(code.chars().take(16).collect()),
             News::Paired => self.screen = Screen::Paired,
+            News::Unpaired => {
+                self.things.clear();
+                self.holds.clear();
+                self.at = 0;
+                self.lost = false;
+                self.confirm = false;
+                self.screen = Screen::Connecting;
+            }
+            News::Stranger => {
+                self.things.clear();
+                self.holds.clear();
+                self.at = 0;
+                self.lost = false;
+                self.screen = Screen::Stranger;
+            }
             News::Things(mut list) => {
                 list.iter_mut().for_each(|thing| self.pool.share(thing));
                 let (key, device) = (self.key_of(), self.on_device());
@@ -896,7 +965,46 @@ impl State {
                 }
                 _ => {}
             },
-            Screen::Waiting | Screen::Code(_) | Screen::NoHome | Screen::NoWifi => {
+            Screen::NoHome => match key {
+                Key::Esc => {
+                    self.screen = Screen::Scanning;
+                    wishes.push(Wish::Scan);
+                }
+                Key::Ok => {
+                    self.screen = Screen::Address {
+                        text: String::new(),
+                    }
+                }
+                Key::Char(c) if !c.is_control() => {
+                    self.screen = Screen::Address {
+                        text: c.to_string(),
+                    }
+                }
+                _ => {}
+            },
+            Screen::Address { text } => match key {
+                Key::Char(c) if !c.is_control() && !c.is_whitespace() && text.len() < 80 => {
+                    text.push(c)
+                }
+                Key::Del => {
+                    text.pop();
+                }
+                Key::Esc => self.screen = Screen::NoHome,
+                Key::Ok if !text.is_empty() => {
+                    wishes.push(Wish::Pair {
+                        home: std::mem::take(text),
+                    });
+                    self.screen = Screen::Waiting;
+                }
+                _ => {}
+            },
+            Screen::Stranger => {
+                if key == Key::Esc {
+                    wishes.push(Wish::Forget);
+                    self.screen = Screen::Connecting;
+                }
+            }
+            Screen::Waiting | Screen::Code(_) | Screen::NoWifi => {
                 if key == Key::Esc {
                     self.screen = Screen::Scanning;
                     wishes.push(Wish::Scan);
@@ -1407,6 +1515,15 @@ impl State {
                 Icon::Off,
                 words.t("No home found"),
                 words.t("Looking again"),
+                Colour::ORANGE,
+            ),
+            Screen::Address { text } => {
+                pen.typing(words.t("Address of Open Home"), Colour::SOFT, text)
+            }
+            Screen::Stranger => pen.say(
+                Icon::Off,
+                words.t("Not your home"),
+                words.t("Esc to forget it"),
                 Colour::ORANGE,
             ),
             Screen::Waiting => pen.say(

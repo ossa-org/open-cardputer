@@ -572,7 +572,7 @@ impl Thing {
 
     /// As [`Thing::parse`], sharing what repeats with the things read into the same pool.
     pub(crate) fn parse_in(json: &str, pool: &mut Pool) -> Result<Self, serde_json::Error> {
-        let raw: RawShown = serde_json::from_str(json)?;
+        let raw: Told = serde_json::from_str(json)?;
         raw.build(pool)
     }
 
@@ -663,8 +663,11 @@ impl Thing {
     }
 }
 
-#[derive(Deserialize)]
-struct RawShown {
+/// A thing as the portal tells it, before it is built into a [`Thing`]. It owns its text and has no
+/// `Rc`, so it can come from another thread than the face. It holds only what the screen needs:
+/// everything else is dropped while it is read.
+#[derive(Debug, Deserialize)]
+pub struct Told {
     plugin: String,
     #[serde(default = "view")]
     level: Level,
@@ -675,11 +678,12 @@ fn view() -> Level {
     Level::View
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RawThing {
     id: String,
+    #[serde(deserialize_with = "clipped")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "clipped_some")]
     area: Option<String>,
     #[serde(default)]
     is: Vec<String>,
@@ -697,9 +701,26 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize, Default)]
+const TITLE: usize = 120;
+
+fn clip(text: String) -> String {
+    match text.char_indices().nth(TITLE) {
+        Some((end, _)) => text[..end].to_owned(),
+        None => text,
+    }
+}
+
+fn clipped<'de, D: Deserializer<'de>>(reader: D) -> Result<String, D::Error> {
+    String::deserialize(reader).map(clip)
+}
+
+fn clipped_some<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(reader).map(|text| text.map(clip))
+}
+
+#[derive(Debug, Deserialize, Default)]
 struct RawSchema {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "clipped_some")]
     title: Option<String>,
     #[serde(default)]
     means: Option<String>,
@@ -727,16 +748,17 @@ struct RawSchema {
     properties: Option<BTreeMap<String, RawSchema>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RawOption {
     #[serde(default, rename = "const")]
     value: Option<Scalar>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "clipped_some")]
     title: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RawAction {
+    #[serde(deserialize_with = "clipped")]
     title: String,
     #[serde(default)]
     means: Option<String>,
@@ -749,7 +771,7 @@ struct RawAction {
 }
 
 /// A number that is read when it is one, and left out when it is anything else.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Lenient(Option<f64>);
 
 impl<'de> Deserialize<'de> for Lenient {
@@ -792,7 +814,7 @@ impl<'de> Deserialize<'de> for Lenient {
 }
 
 /// The name of a type, or the first of several that is not `null`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Named(Option<Box<str>>);
 
 impl<'de> Deserialize<'de> for Named {
@@ -860,7 +882,7 @@ impl<'de> Deserialize<'de> for Scalar {
 }
 
 /// The fields of an object that a color or a day of a forecast uses.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Fields {
     hue: Option<f64>,
     saturation: Option<f64>,
@@ -923,6 +945,7 @@ impl<'de> Deserialize<'de> for Fields {
 }
 
 /// A value before the schema says what it is.
+#[derive(Debug)]
 enum Wild {
     Null,
     Bool(bool),
@@ -1111,9 +1134,9 @@ fn shape_of(schema: &RawSchema) -> Shape {
     }
 }
 
-impl RawShown {
-    fn build(self, pool: &mut Pool) -> Result<Thing, serde_json::Error> {
-        let RawShown {
+impl Told {
+    pub(crate) fn build(self, pool: &mut Pool) -> Result<Thing, serde_json::Error> {
+        let Told {
             plugin,
             level,
             thing,

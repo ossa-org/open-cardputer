@@ -15,7 +15,7 @@ Open Cardputer is a remote for Open Home. The device is an ESP32-S3 with 512 KB 
 
 `now` is in milliseconds, from any start. A wish is one of `Scan`, `Join { ssid, password }`, `Pair { home }`, `Act(Act)`, `Forget` and `Brightness(percent)`. An `Act` has the shape of an act of the Open Home protocol, and a test reads it with the SDK.
 
-`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Homes`, `Waiting`, `Code`, `Paired`, `Things`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others.
+`News` is `Settings`, `Networks`, `Joining`, `JoinFailed`, `Homes`, `Waiting`, `Code`, `Paired`, `Unpaired`, `Stranger`, `Things`, `Thing`, `Gone`, `Lost`, `Refused`, `Battery` and `Words`. `Face::read(json)` turns a thing of the portal into a `Thing`, and shares what repeats with the others.
 
 A runtime with Wi-Fi and TLS has to bring:
 
@@ -24,6 +24,26 @@ A runtime with Wi-Fi and TLS has to bring:
 - the stream of things as JSON, one `Thing` at a time, and `Refused` for an act that failed
 - the language, the degrees and the brightness of the person as `Settings`, and the texts of plugins in that language as `Words`
 - the battery, the keys with their repeat, and the screen with its backlight
+
+## The client
+
+`crates/home` is the client of Open Home for the face. The platform gives it ports (`ports.rs`): a TLS 1.3 connection that tells the SHA-256 of its own leaf and whether the chain is trusted for the name, kept data (the key of the device, the key of the home, the address), random bytes and time. The crate has P-256 and SHA-256 in pure Rust, a small HTTP/1.1 client with limits for every length and time, and a runtime of two threads: one for the stream of `/api/changes` and one for the rest, so there are at most two connections.
+
+`Home` lives on the thread of the face and is not shared. It gets the wishes of the face and gives back news, and the threads pass owned data. The stream is read byte by byte, and each thing is cut out of the array and read with serde into `Told`, with only the fields that the face uses. A thing over 16 KiB, a thing that does not read and the things after the 300th are skipped, and the rest goes on.
+
+The rules of Connections in `docs/devices.md` are kept for each request that carries a secret: its connection has to show a leaf of the last list that the home signed, or be trusted by the platform. A leaf that is not known gets a hello first, and a list without it closes the connection. The window of pairing and the code are shown only after the signature of the home fitted. The portal is found without mDNS by asking the private addresses of the own /24 on port 8443 with a hello, a few at a time, and a person may type an address. Retries wait 1, 2, 4 and up to 30 seconds, and a new session starts before the hour ends. Titles of plugins come through `POST /api/words`, only for what is shown.
+
+`crates/host` has the ports of a computer, and its tests play each rule against a stub portal over real TLS. The stub is in `crates/host/tests/support`. A test that is ignored without `OPEN_HOME=<path>` starts the real portal on a free port and pairs, reads, acts and removes the device.
+
+The heap of the client is measured by `crates/host/tests/memory.rs` with a connection in memory that plays 300 KB of things in pieces of 512 bytes, and with the stacks of the device (run it with `--release`, as a debug build needs larger stacks):
+
+| What | Bytes |
+| --- | --- |
+| The face holding the 100 things | 68,000 |
+| The client at its peak, above the face | 127,000 |
+| The client when it is idle | 53,000 |
+
+The test fails above 150,000 bytes for the client. TLS is not in these numbers: the firmware counts it.
 
 ## What the screen shows
 
@@ -52,7 +72,7 @@ Text is Inter in subsets for Latin, Latin Extended and Cyrillic. `ttf-parser` re
 
 ## The simulator
 
-`crates/simulator` is a window with the screen enlarged four times, the keys of a computer, and a made-up portal that answers wishes a little later, as a real one would. `shots` writes a picture of each screen without a window. `crates/face/tests/pictures.rs` compares the face with the pictures in `docs/screens`.
+`crates/simulator` is a window with the screen enlarged four times, the keys of a computer, and a made-up portal that answers wishes a little later, as a real one would. With `--home [address]` the made-up portal is replaced by the client and a real one, and the keys of the device are kept in `~/.config/open-cardputer/home.json` (mode 600) or in the file that `--keys` names. `shots` writes a picture of each screen without a window. `crates/face/tests/pictures.rs` compares the face with the pictures in `docs/screens`.
 
 ## Firmware
 

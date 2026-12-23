@@ -55,5 +55,8 @@
   "Thu": "Ju",
   "Fri": "Vi",
   "Sat": "Sá",
-  "Sun": "Do"
+  "Sun": "Do",
+  "Not your home": "No es tu hogar",
+  "Esc to forget it": "Esc para olvidarlo",
+  "Address of Open Home": "Dirección de Open Home"
 }
