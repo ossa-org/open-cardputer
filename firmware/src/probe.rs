@@ -75,7 +75,8 @@ impl Probe {
         self.send(probe::hello(failed).as_bytes());
     }
 
-    /// Sends the picture of the canvas, or a grey one when the screen may not leave.
+    /// Sends the picture of the canvas, or a grey one when the screen may not leave. The canvas has
+    /// to be drawn right before, so that it shows `screen` and nothing older.
     pub fn shot(&mut self, canvas: &Canvas, screen: &str, failed: &[&str]) {
         self.send(probe::hello(failed).as_bytes());
         let mut out = Vec::new();

@@ -70,7 +70,10 @@ pub fn leave_watchdog() {
 /// `esp_err_t`, 0 for success.
 pub fn erase_nvs() -> i32 {
     unsafe {
-        sys::nvs_flash_deinit();
+        let closed = sys::nvs_flash_deinit();
+        if closed != 0 && closed != sys::ESP_ERR_NVS_NOT_INITIALIZED {
+            return closed;
+        }
         let erased = sys::nvs_flash_erase();
         if erased != 0 {
             return erased;

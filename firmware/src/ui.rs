@@ -282,13 +282,11 @@ pub fn run(parts: Parts, store: Store, orders: Sender<Order>, heard: Receiver<He
                     Ok(Command::Ping) => probe.pong(&failed),
                     Ok(Command::Mem) => probe.mem(&failed),
                     Ok(Command::Shot) => {
-                        if face.changed() || !drawn {
-                            face.draw(&mut canvas);
-                            drawn = true;
-                            mark_failures(&mut canvas, failed.len());
-                            if let Some(lcd) = lcd.as_mut() {
-                                let _ = lcd.flush(canvas.pixels());
-                            }
+                        face.draw(&mut canvas);
+                        drawn = true;
+                        mark_failures(&mut canvas, failed.len());
+                        if let Some(lcd) = lcd.as_mut() {
+                            let _ = lcd.flush(canvas.pixels());
                         }
                         probe.shot(&canvas, face.screen(), &failed);
                     }
