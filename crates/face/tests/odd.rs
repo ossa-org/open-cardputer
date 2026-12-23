@@ -138,7 +138,7 @@ fn days_of_every_shape_are_read() {
         assert!(Thing::parse(text).is_err());
     }
     let empty = Thing::parse(&json!({ "thing": { "id": "e", "title": "E", "properties": { "p": 1, "q": null, "r": "s" }, "values": [1], "actions": { "a": 3 } } }).to_string());
-    assert!(empty.is_ok() || empty.is_err());
+    assert!(empty.is_err(), "{empty:?}");
 }
 
 #[test]

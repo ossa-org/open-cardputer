@@ -154,20 +154,24 @@ impl Type {
             .sum()
     }
 
-    /// The text, shortened with an ellipsis until it fits.
+    /// The text, shortened with an ellipsis until it fits. It reads no further than the room.
     pub fn cut(&self, text: &str, size: f32, weight: Weight, room: f32) -> String {
-        if self.measure(text, size, weight) <= room {
-            return text.to_owned();
-        }
-        let mut kept: Vec<char> = text.chars().collect();
-        while !kept.is_empty() {
-            let line: String = kept.iter().chain(&['…']).collect();
-            if self.measure(&line, size, weight) <= room {
-                return line;
+        let face = &self.faces[weight.index()];
+        let scale = size / f32::from(face.units_per_em());
+        let advance =
+            |ch: char| f32::from(face.glyph_hor_advance(self.id(weight, ch)).unwrap_or(0)) * scale;
+        let ellipsis = advance('…');
+        let (mut width, mut keep) = (0.0, 0);
+        for (at, ch) in text.char_indices() {
+            width += advance(ch);
+            if width > room {
+                return format!("{}…", &text[..keep]);
             }
-            kept.pop();
+            if width + ellipsis <= room {
+                keep = at + ch.len_utf8();
+            }
         }
-        "…".to_owned()
+        text.to_owned()
     }
 
     /// The largest size from `size` down to 14 at which the text fits, or 14.

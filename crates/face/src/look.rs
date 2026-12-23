@@ -112,11 +112,7 @@ pub fn chosen_tone(hue: f32, saturation: f32) -> Option<usize> {
 fn range_of(shape: &Shape) -> Range {
     match shape {
         Shape::Number(range) => *range,
-        _ => Range {
-            min: f32::NAN,
-            max: f32::NAN,
-            step: f32::NAN,
-        },
+        _ => Range::NONE,
     }
 }
 
@@ -538,23 +534,32 @@ pub fn from_degrees(shown: f64, unit: &Unit, fahrenheit: bool) -> f64 {
 }
 
 /// How far one press of an arrow moves a number: what the schema says, a whole degree for a
-/// temperature, or a round tenth of the range.
+/// temperature, or a round tenth of the range. A whole number moves by whole steps.
 pub fn step_of(range: Range, unit: &Unit) -> f64 {
-    let span = f64::from(range.max - range.min);
-    if range.step.is_finite() && range.step > 0.0 {
-        return f64::from(range.step);
+    let span = f64::from(range.max) - f64::from(range.min);
+    let step = if range.step.is_finite() && range.step > 0.0 {
+        f64::from(range.step)
+    } else if unit.is_temperature() && span >= 10.0 {
+        1.0
+    } else if span <= 20.0 {
+        (span / 20.0).clamp(0.01, 1.0)
+    } else {
+        let raw = span / 10.0;
+        let power = 10f64.powf(raw.log10().floor());
+        [1.0, 2.0, 5.0, 10.0]
+            .into_iter()
+            .map(|m| m * power)
+            .find(|s| *s >= raw * 0.99)
+            .unwrap_or(raw)
+    };
+    let step = if step.is_finite() && step > 0.0 {
+        step
+    } else {
+        1.0
+    };
+    if range.whole {
+        step.round().max(1.0)
+    } else {
+        step
     }
-    if unit.is_temperature() && span >= 10.0 {
-        return 1.0;
-    }
-    if span <= 20.0 {
-        return (span / 20.0).clamp(0.01, 1.0);
-    }
-    let raw = span / 10.0;
-    let power = 10f64.powf(raw.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|m| m * power)
-        .find(|s| *s >= raw * 0.99)
-        .unwrap_or(raw)
 }

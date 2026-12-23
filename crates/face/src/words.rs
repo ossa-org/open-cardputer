@@ -75,6 +75,9 @@ impl Language {
     }
 }
 
+/// The most translations of texts of plugins that are kept.
+pub const MAX_TRANSLATIONS: usize = 512;
+
 /// The words of one language, and what plugins have told in it.
 #[derive(Debug, Default)]
 pub struct Words {
@@ -107,7 +110,9 @@ impl Words {
     pub fn learn(&mut self, translations: impl IntoIterator<Item = (String, String)>) {
         self.plugins = translations
             .into_iter()
-            .map(|(english, other)| (english.into(), other.into()))
+            .filter(|(english, _)| english.len() <= crate::model::MAX_TEXT)
+            .take(MAX_TRANSLATIONS)
+            .map(|(english, other)| (english.into(), crate::model::short(&other)))
             .collect();
     }
 

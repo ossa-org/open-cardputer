@@ -111,8 +111,8 @@ pub struct Act {
     pub action: Do,
 }
 
-/// What the face asks the runtime to do.
-#[derive(Debug, Clone, PartialEq)]
+/// What the face asks the runtime to do. Its `Debug` leaves out the password of a Wi-Fi.
+#[derive(Clone, PartialEq)]
 pub enum Wish {
     Scan,
     Join { ssid: String, password: String },
@@ -120,6 +120,49 @@ pub enum Wish {
     Act(Act),
     Forget,
     Brightness(u8),
+}
+
+impl std::fmt::Debug for Wish {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scan => formatter.write_str("Scan"),
+            Self::Join { ssid, .. } => formatter
+                .debug_struct("Join")
+                .field("ssid", ssid)
+                .field("password", &"<hidden>")
+                .finish(),
+            Self::Pair { home } => formatter.debug_struct("Pair").field("home", home).finish(),
+            Self::Act(act) => formatter.debug_tuple("Act").field(act).finish(),
+            Self::Forget => formatter.write_str("Forget"),
+            Self::Brightness(percent) => {
+                formatter.debug_tuple("Brightness").field(percent).finish()
+            }
+        }
+    }
+}
+
+/// A text that is never printed: the password of a Wi-Fi while it is typed.
+#[derive(Default)]
+struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("<hidden>")
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Secret {
+    fn deref_mut(&mut self) -> &mut String {
+        &mut self.0
+    }
 }
 
 /// What the face holds in memory, in bytes.
@@ -134,6 +177,8 @@ const GLIDE: u64 = 180;
 const SLIDE: u64 = 170;
 const NOTICE: u64 = 900;
 const HOLD: u64 = 2000;
+const GIVE_UP: u64 = 10_000;
+const MAX_LIST: usize = 32;
 const PACE: u64 = 200;
 
 #[derive(Debug)]
@@ -148,7 +193,7 @@ enum Screen {
     Password {
         list: Vec<Network>,
         selected: usize,
-        text: String,
+        text: Secret,
         failed: bool,
     },
     Joining(String),
@@ -195,11 +240,12 @@ struct Hold {
     plugin: Rc<str>,
     thing: Box<str>,
     prop: Box<str>,
-    old: Value,
+    told: Value,
+    heard: bool,
     until: u64,
+    give_up: u64,
     sent: Option<u64>,
     pending: Option<Json>,
-    ignored: Option<Value>,
 }
 
 struct State {
@@ -276,6 +322,21 @@ fn snap(value: f64, step: f64, direction: f64) -> f64 {
         at.ceil()
     };
     (base + direction) * step
+}
+
+/// A number that a schema allows, or nothing when no number does: inside the range, whole when
+/// the schema says so, and finite.
+fn settle(value: f64, low: f64, high: f64, whole: bool) -> Option<f64> {
+    let (low, high) = if whole {
+        (low.ceil(), high.floor())
+    } else {
+        (low, high)
+    };
+    if !(value.is_finite() && low.is_finite() && high.is_finite() && low <= high) {
+        return None;
+    }
+    let value = if whole { value.round() } else { value };
+    Some(value.max(low).min(high))
 }
 
 fn rank(thing: &Thing, words: &Words) -> (u8, String, String, Rc<str>, Box<str>) {
@@ -504,7 +565,7 @@ impl State {
         self.things.sort_by_cached_key(|t| rank(t, words));
     }
 
-    fn upsert(&mut self, mut new: Thing) {
+    fn upsert(&mut self, mut new: Thing, now: u64) {
         let (key, device) = (self.key_of(), self.on_device());
         if let Some(found) = self
             .things
@@ -513,22 +574,7 @@ impl State {
         {
             let old = self.things.remove(found);
             new.keep_view_of(&old);
-            for hold in self
-                .holds
-                .iter_mut()
-                .filter(|h| old.same(&h.plugin, &h.thing))
-            {
-                let local = old
-                    .props
-                    .iter()
-                    .find(|p| *p.name == *hold.prop)
-                    .map(|p| p.value.clone());
-                if let (Some(prop), Some(local)) =
-                    (new.props.iter_mut().find(|p| *p.name == *hold.prop), local)
-                {
-                    hold.ignored = Some(std::mem::replace(&mut prop.value, local));
-                }
-            }
+            Self::guard(&mut self.holds, &old, &mut new, now);
         }
         let wanted = rank(&new, &self.words);
         let at = self
@@ -548,7 +594,9 @@ impl State {
                 self.arrange();
                 self.dirty = true;
             }
-            News::Networks(list) => {
+            News::Networks(mut list) => {
+                list.retain(|network| network.name.len() <= 32);
+                list.truncate(MAX_LIST);
                 if self.in_setup() {
                     self.screen = if list.is_empty() {
                         Screen::NoWifi
@@ -568,7 +616,7 @@ impl State {
                     self.screen = Screen::Password {
                         list,
                         selected: 0,
-                        text: String::new(),
+                        text: Secret::default(),
                         failed: true,
                     };
                 } else {
@@ -577,6 +625,11 @@ impl State {
                 }
             }
             News::Homes(mut list) => {
+                list.retain(|home| home.id.len() <= crate::model::MAX_TEXT);
+                list.truncate(MAX_LIST);
+                for home in &mut list {
+                    home.name = crate::model::short(&home.name).into();
+                }
                 if self.in_setup() {
                     if list.len() == 1 {
                         wishes.push(Wish::Pair {
@@ -593,12 +646,30 @@ impl State {
                 }
             }
             News::Waiting => self.screen = Screen::Waiting,
-            News::Code(code) => self.screen = Screen::Code(code),
+            News::Code(code) => self.screen = Screen::Code(code.chars().take(16).collect()),
             News::Paired => self.screen = Screen::Paired,
             News::Things(mut list) => {
                 list.iter_mut().for_each(|thing| self.pool.share(thing));
                 let (key, device) = (self.key_of(), self.on_device());
+                let old = std::mem::take(&mut self.things);
+                for new in &mut list {
+                    if let Some(before) = old.iter().find(|t| t.same(&new.plugin, &new.id)) {
+                        new.keep_view_of(before);
+                        Self::guard(&mut self.holds, before, new, now);
+                    }
+                }
+                let alive: Vec<_> = list
+                    .iter()
+                    .map(|t| (t.plugin.clone(), t.id.clone()))
+                    .collect();
+                self.holds.retain(|h| {
+                    alive
+                        .iter()
+                        .any(|(p, i)| **p == *h.plugin && **i == *h.thing)
+                });
                 self.things = list;
+                drop(old);
+                self.pool.prune();
                 self.arrange();
                 self.screen = Screen::Home;
                 self.lost = false;
@@ -608,13 +679,15 @@ impl State {
                 self.pool.share(&mut thing);
                 self.screen = Screen::Home;
                 self.lost = false;
-                self.upsert(thing);
+                self.upsert(thing, now);
+                self.pool.prune();
             }
             News::Gone { plugin, thing } => {
                 let (key, device) = (self.key_of(), self.on_device());
                 self.things.retain(|t| !t.same(&plugin, &thing));
                 self.holds
                     .retain(|h| !(*h.plugin == *plugin && *h.thing == *thing));
+                self.pool.prune();
                 self.reposition(key, device);
             }
             News::Lost => {
@@ -652,16 +725,44 @@ impl State {
             .position(|h| *h.plugin == *plugin && *h.thing == *thing && *h.prop == *what)
         {
             let hold = self.holds.remove(found);
-            if let Some(thing) = self.things.iter_mut().find(|t| t.same(plugin, &hold.thing))
-                && let Some(prop) = thing.props.iter_mut().find(|p| *p.name == *hold.prop)
-            {
-                prop.value = hold.old;
-            }
+            self.show_again(&hold.plugin, &hold.thing, &hold.prop, hold.told);
         }
         self.fill = None;
         self.glide = None;
         self.notice = Some((Notice::Refused, now + NOTICE));
         self.dirty = true;
+    }
+
+    /// Shows again the last value that the home told, when a change did not stay.
+    fn show_again(&mut self, plugin: &str, thing: &str, prop: &str, told: Value) {
+        if let Some(thing) = self.things.iter_mut().find(|t| t.same(plugin, thing))
+            && let Some(prop) = thing.props.iter_mut().find(|p| *p.name == *prop)
+        {
+            prop.value = told;
+        }
+        self.dirty = true;
+    }
+
+    /// Lets news of a thing in without undoing a change that is being made, for as long as a
+    /// change is held. News after that is the home telling what is true, and ends the hold.
+    fn guard(holds: &mut Vec<Hold>, old: &Thing, new: &mut Thing, now: u64) {
+        holds.retain_mut(|hold| {
+            if !old.same(&hold.plugin, &hold.thing) {
+                return true;
+            }
+            let Some(told) = new.props.iter_mut().find(|p| *p.name == *hold.prop) else {
+                return true;
+            };
+            if now >= hold.until && hold.pending.is_none() {
+                return false;
+            }
+            let Some(local) = old.props.iter().find(|p| *p.name == *hold.prop) else {
+                return true;
+            };
+            hold.told = std::mem::replace(&mut told.value, local.value.clone());
+            hold.heard = true;
+            true
+        });
     }
 
     fn tick(&mut self, now: u64, wishes: &mut Vec<Wish>) {
@@ -687,8 +788,9 @@ impl State {
             self.notice = None;
             self.dirty = true;
         }
-        let mut finished = Vec::new();
-        for (index, hold) in self.holds.iter_mut().enumerate() {
+        let mut holds = std::mem::take(&mut self.holds);
+        let mut again = Vec::new();
+        holds.retain_mut(|hold| {
             if let Some(json) = hold
                 .pending
                 .take_if(|_| hold.sent.is_none_or(|sent| now >= sent + PACE))
@@ -703,22 +805,22 @@ impl State {
                     },
                 }));
             }
-            if now >= hold.until && hold.pending.is_none() {
-                finished.push(index);
+            let settled = hold.pending.is_none()
+                && ((now >= hold.until && hold.heard) || now >= hold.give_up);
+            if settled {
+                let told = std::mem::replace(&mut hold.told, Value::Null);
+                again.push((
+                    hold.plugin.clone(),
+                    hold.thing.clone(),
+                    hold.prop.clone(),
+                    told,
+                ));
             }
-        }
-        for index in finished.into_iter().rev() {
-            let hold = self.holds.remove(index);
-            if let Some(value) = hold.ignored
-                && let Some(thing) = self
-                    .things
-                    .iter_mut()
-                    .find(|t| t.same(&hold.plugin, &hold.thing))
-                && let Some(prop) = thing.props.iter_mut().find(|p| *p.name == *hold.prop)
-            {
-                prop.value = value;
-                self.dirty = true;
-            }
+            !settled
+        });
+        self.holds = holds;
+        for (plugin, thing, prop, told) in again {
+            self.show_again(&plugin, &thing, &prop, told);
         }
     }
 
@@ -740,7 +842,7 @@ impl State {
                         self.screen = Screen::Password {
                             list,
                             selected: *selected,
-                            text: String::new(),
+                            text: Secret::default(),
                             failed: false,
                         };
                     } else {
@@ -759,11 +861,12 @@ impl State {
                 text,
                 ..
             } => match key {
-                Key::Char(c) if !c.is_control() && text.chars().count() < 63 => text.push(c),
+                Key::Char(c) if !c.is_control() && text.len() + c.len_utf8() <= 63 => text.push(c),
                 Key::Del => {
                     text.pop();
                 }
                 Key::Esc => {
+                    text.clear();
                     let (list, selected) = (std::mem::take(list), *selected);
                     self.screen = Screen::Networks { list, selected };
                 }
@@ -771,7 +874,7 @@ impl State {
                     if let Some(network) = self.network.clone() {
                         wishes.push(Wish::Join {
                             ssid: network.name.clone(),
-                            password: std::mem::take(text),
+                            password: std::mem::take(text).0,
                         });
                         self.screen = Screen::Joining(network.name);
                     }
@@ -981,11 +1084,14 @@ impl State {
 
     /// Shows a new value at once and asks for it, at most 5 times a second.
     fn write(&mut self, prop: u8, value: Value, now: u64, wishes: &mut Vec<Wish>) {
+        if matches!(value, Value::Num(number) if !number.is_finite()) {
+            return;
+        }
         let at = self.at;
         let thing = self.card_mut(at);
         let (plugin, id) = (thing.plugin.clone(), thing.id.clone());
         let slot = &mut thing.props[usize::from(prop)];
-        let (name, old) = (slot.name.clone(), slot.value.clone());
+        let (name, told) = (slot.name.clone(), slot.value.clone());
         slot.value = value.clone();
         let json = value_json(&value);
         let found = self
@@ -999,17 +1105,19 @@ impl State {
                     plugin: plugin.clone(),
                     thing: id.clone(),
                     prop: name.clone(),
-                    old,
+                    told,
+                    heard: false,
                     until: 0,
+                    give_up: 0,
                     sent: None,
                     pending: None,
-                    ignored: None,
                 });
                 self.holds.last_mut().expect("just pushed")
             }
         };
         hold.until = now + HOLD;
-        hold.ignored = None;
+        hold.give_up = now + GIVE_UP;
+        hold.heard = false;
         if hold.sent.is_none_or(|sent| now >= sent + PACE) {
             hold.sent = Some(now);
             hold.pending = None;
@@ -1038,26 +1146,11 @@ impl State {
         }));
     }
 
-    fn range_of(&self, prop: u8) -> (Range, f64, f64) {
-        let range = match &self.card(self.at).prop(prop).shape {
-            Shape::Number(range) => *range,
-            _ => Range {
-                min: f32::NAN,
-                max: f32::NAN,
-                step: f32::NAN,
-            },
-        };
-        let low = if range.min.is_finite() {
-            f64::from(range.min)
-        } else {
-            0.0
-        };
-        let high = if range.max.is_finite() {
-            f64::from(range.max)
-        } else {
-            100.0
-        };
-        (range, low, high)
+    fn range_of(&self, prop: u8) -> Range {
+        match &self.card(self.at).prop(prop).shape {
+            Shape::Number(range) if range.is_set() => *range,
+            _ => Range::NONE,
+        }
     }
 
     fn current(&self, prop: u8) -> Option<f64> {
@@ -1079,23 +1172,20 @@ impl State {
                 if !thing.is_on() && direction < 0.0 {
                     return;
                 }
-                let (range, low, high) = self.range_of(level);
-                let unit = &thing.prop(level).unit;
-                let step = look::step_of(
-                    Range {
-                        min: low as f32,
-                        max: high as f32,
-                        step: range.step,
-                    },
-                    unit,
-                );
-                let value =
-                    snap(self.current(level).unwrap_or(low), step, direction).clamp(low, high);
+                let range = self.range_of(level);
+                let (low, high) = (f64::from(range.min), f64::from(range.max));
+                let step = look::step_of(range, &thing.prop(level).unit);
+                let from = self.current(level).unwrap_or(low);
+                let Some(value) = settle(snap(from, step, direction), low, high, range.whole)
+                else {
+                    return;
+                };
                 self.switch_on(on, now, wishes);
                 self.write(level, Value::Num(value), now, wishes);
             }
             Facet::Number { prop } => {
-                let (range, low, high) = self.range_of(prop);
+                let range = self.range_of(prop);
+                let (low, high) = (f64::from(range.min), f64::from(range.max));
                 let unit = self.card(self.at).prop(prop).unit.clone();
                 let f = self.fahrenheit;
                 let converted = unit.is_temperature() && (unit == Unit::Celsius) == f;
@@ -1108,17 +1198,24 @@ impl State {
                         min: low_shown as f32,
                         max: high_shown as f32,
                         step: each,
+                        whole: range.whole,
                     },
                     &unit,
                 );
                 let raw = look::from_degrees(snap(shown, step, direction), &unit, f);
-                self.write(prop, Value::Num(raw.clamp(low, high)), now, wishes);
+                let Some(value) = settle(raw, low, high, range.whole) else {
+                    return;
+                };
+                self.write(prop, Value::Num(value), now, wishes);
             }
             Facet::Warmth { prop, on } => {
-                let (_, low, high) = self.range_of(prop);
+                let range = self.range_of(prop);
+                let (low, high) = (f64::from(range.min), f64::from(range.max));
                 let step = ((high - low) / 15.0).round().max(1.0);
-                let value =
-                    (self.current(prop).unwrap_or(2900.0) + direction * step).clamp(low, high);
+                let from = self.current(prop).unwrap_or(2900.0);
+                let Some(value) = settle(from + direction * step, low, high, range.whole) else {
+                    return;
+                };
                 self.switch_on(on, now, wishes);
                 self.write(prop, Value::Num(value), now, wishes);
             }

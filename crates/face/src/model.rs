@@ -12,6 +12,31 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use crate::facet::{self, Facet};
 use crate::icons::Icon;
 
+/// The most that is kept of one thing, and the rule for everything over it: it is left out. A text
+/// is cut to `MAX_TEXT` bytes. A name or a value that a request must repeat exactly, and is longer
+/// than that, is left out, or the thing is not read when it is the id of the thing.
+pub const MAX_TEXT: usize = 256;
+/// The most properties kept of a thing, in the order of their names.
+pub const MAX_PROPS: usize = 64;
+/// The most actions kept of a thing, in the order of their names.
+pub const MAX_ACTIONS: usize = 32;
+/// The most choices kept of a property or an action.
+pub const MAX_CHOICES: usize = 64;
+/// The most days kept of a forecast.
+pub const MAX_DAYS: usize = 14;
+
+/// A text of a plugin, cut to `MAX_TEXT` bytes at the end of a letter.
+pub fn short(text: &str) -> Box<str> {
+    if text.len() <= MAX_TEXT {
+        return text.into();
+    }
+    let mut end = MAX_TEXT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].into()
+}
+
 /// What the one who looks may do with a thing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -28,6 +53,54 @@ impl<'de> Deserialize<'de> for Level {
             "control" => Self::Control,
             _ => Self::View,
         })
+    }
+}
+
+/// The level that a property or an action asks for. A level that is not known is out of reach.
+#[derive(Debug, Clone, Copy, Default)]
+struct Needed(Option<Level>);
+
+impl<'de> Deserialize<'de> for Needed {
+    fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        struct One;
+        impl<'de> Visitor<'de> for One {
+            type Value = Needed;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a level")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Needed, E> {
+                Ok(Needed(match v {
+                    "view" => Some(Level::View),
+                    "control" => Some(Level::Control),
+                    "manage" => Some(Level::Manage),
+                    _ => None,
+                }))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Needed, E> {
+                Ok(Needed(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Needed, E> {
+                Ok(Needed(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Needed, E> {
+                Ok(Needed(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Needed, E> {
+                Ok(Needed(None))
+            }
+            fn visit_unit<E>(self) -> Result<Needed, E> {
+                Ok(Needed(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Needed, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Needed(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Needed, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Needed(None))
+            }
+        }
+        reader.deserialize_any(One)
     }
 }
 
@@ -151,7 +224,7 @@ impl Unit {
             Some("%") => Self::Percent,
             Some("°C") => Self::Celsius,
             Some("°F") => Self::Fahrenheit,
-            Some(other) => Self::Other(other.into()),
+            Some(other) => Self::Other(short(other)),
         }
     }
 
@@ -196,16 +269,28 @@ pub struct Range {
     pub min: f32,
     pub max: f32,
     pub step: f32,
+    pub whole: bool,
 }
 
 impl PartialEq for Range {
     fn eq(&self, other: &Self) -> bool {
         let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
-        same(self.min, other.min) && same(self.max, other.max) && same(self.step, other.step)
+        self.whole == other.whole
+            && same(self.min, other.min)
+            && same(self.max, other.max)
+            && same(self.step, other.step)
     }
 }
 
 impl Range {
+    /// A range that the schema does not give.
+    pub const NONE: Range = Range {
+        min: f32::NAN,
+        max: f32::NAN,
+        step: f32::NAN,
+        whole: false,
+    };
+
     pub fn is_set(self) -> bool {
         self.min.is_finite() && self.max.is_finite() && self.max > self.min
     }
@@ -371,6 +456,19 @@ impl Pool {
         shared
     }
 
+    /// Forgets what no living thing uses.
+    pub(crate) fn prune(&mut self) {
+        self.specs.retain(|_, list| {
+            list.retain(|spec| Rc::strong_count(spec) > 1);
+            !list.is_empty()
+        });
+        self.plans.retain(|_, list| {
+            list.retain(|plan| Rc::strong_count(plan) > 1);
+            !list.is_empty()
+        });
+        self.texts.retain(|text| Rc::strong_count(text) > 1);
+    }
+
     /// Makes a thing that came from elsewhere share with the others.
     pub(crate) fn share(&mut self, thing: &mut Thing) {
         thing.plugin = self.text(&thing.plugin);
@@ -475,7 +573,7 @@ impl Thing {
     /// As [`Thing::parse`], sharing what repeats with the things read into the same pool.
     pub(crate) fn parse_in(json: &str, pool: &mut Pool) -> Result<Self, serde_json::Error> {
         let raw: RawShown = serde_json::from_str(json)?;
-        Ok(raw.build(pool))
+        raw.build(pool)
     }
 
     /// The thing that stands for the device itself: its battery and its screen.
@@ -491,6 +589,7 @@ impl Thing {
                     min: 0.0,
                     max: 100.0,
                     step: f32::NAN,
+                    whole: false,
                 }),
             }),
             value,
@@ -549,7 +648,7 @@ impl Thing {
             .props
             .iter()
             .position(|p| p.means == Means::OnOff && p.writable && p.shape == Shape::Bool)?;
-        Some(at as u8)
+        u8::try_from(at).ok()
     }
 
     pub(crate) fn keep_view_of(&mut self, old: &Thing) {
@@ -611,7 +710,7 @@ struct RawSchema {
     #[serde(default)]
     secret: bool,
     #[serde(default)]
-    level: Option<Level>,
+    level: Option<Needed>,
     #[serde(default, rename = "type")]
     kind: Named,
     #[serde(default)]
@@ -644,7 +743,7 @@ struct RawAction {
     #[serde(default)]
     input: Option<RawSchema>,
     #[serde(default)]
-    level: Option<Level>,
+    level: Option<Needed>,
     #[serde(default = "yes")]
     ready: bool,
 }
@@ -897,7 +996,7 @@ fn convert(wild: Wild) -> Value {
         Wild::Null => Value::Null,
         Wild::Bool(on) => Value::Bool(on),
         Wild::Num(number) => Value::Num(number),
-        Wild::Text(text) => Value::Text(text),
+        Wild::Text(text) => Value::Text(short(&text)),
         Wild::Object(fields) => match (fields.hue, fields.saturation) {
             (Some(hue), Some(saturation)) => Value::Colour {
                 hue: hue as f32,
@@ -908,6 +1007,7 @@ fn convert(wild: Wild) -> Value {
         Wild::List(items) => {
             let days: Vec<Day> = items
                 .iter()
+                .take(MAX_DAYS)
                 .filter_map(|one| {
                     Some(Day {
                         weekday: weekday(one.date.as_deref()?)?,
@@ -926,15 +1026,26 @@ fn convert(wild: Wild) -> Value {
     }
 }
 
+fn keeps(value: &Scalar) -> bool {
+    match value {
+        Scalar::Text(text) => text.len() <= MAX_TEXT,
+        Scalar::Other => false,
+        _ => true,
+    }
+}
+
 fn choices(schema: &RawSchema) -> Option<Vec<Choice>> {
     if let Some(options) = &schema.options {
-        let all = options.iter().filter(|one| **one != Scalar::Other);
         return Some(
-            all.map(|value| Choice {
-                value: value.clone(),
-                title: None,
-            })
-            .collect(),
+            options
+                .iter()
+                .filter(|one| keeps(one))
+                .take(MAX_CHOICES)
+                .map(|value| Choice {
+                    value: value.clone(),
+                    title: None,
+                })
+                .collect(),
         );
     }
     let named = schema.named.as_ref()?;
@@ -946,10 +1057,11 @@ fn choices(schema: &RawSchema) -> Option<Vec<Choice>> {
             .iter()
             .filter_map(|one| {
                 Some(Choice {
-                    value: one.value.clone()?,
-                    title: one.title.as_deref().map(Into::into),
+                    value: one.value.clone().filter(keeps)?,
+                    title: one.title.as_deref().map(short),
                 })
             })
+            .take(MAX_CHOICES)
             .collect(),
     )
 }
@@ -961,10 +1073,11 @@ fn shape_of(schema: &RawSchema) -> Shape {
     let nan = |v: Lenient| v.0.map_or(f32::NAN, |n| n as f32);
     match schema.kind.0.as_deref() {
         Some("boolean") => Shape::Bool,
-        Some("number" | "integer") => Shape::Number(Range {
+        Some(kind @ ("number" | "integer")) => Shape::Number(Range {
             min: nan(schema.minimum),
             max: nan(schema.maximum),
             step: nan(schema.step),
+            whole: kind == "integer",
         }),
         Some("string") => Shape::Text,
         Some("object") => {
@@ -991,23 +1104,32 @@ fn shape_of(schema: &RawSchema) -> Shape {
 }
 
 impl RawShown {
-    fn build(self, pool: &mut Pool) -> Thing {
+    fn build(self, pool: &mut Pool) -> Result<Thing, serde_json::Error> {
         let RawShown {
             plugin,
             level,
             thing,
         } = self;
-        let reaches = |needed: Option<Level>| level >= needed.unwrap_or(Level::Control);
+        if plugin.len() > MAX_TEXT || thing.id.len() > MAX_TEXT {
+            return Err(de::Error::custom("a name is too long"));
+        }
+        let reaches = |needed: Option<Needed>| match needed {
+            None => level >= Level::Control,
+            Some(Needed(known)) => known.is_some_and(|known| level >= known),
+        };
         let mut values = thing.values;
         let mut props = Vec::new();
         for (name, schema) in thing.properties {
-            if schema.secret {
+            if schema.secret || name.len() > MAX_TEXT {
                 continue;
+            }
+            if props.len() == MAX_PROPS {
+                break;
             }
             let shape = shape_of(&schema);
             let value = values.remove(&name).map_or(Value::Null, convert);
             let spec = Spec {
-                title: schema.title.as_deref().map(Into::into),
+                title: schema.title.as_deref().map(short),
                 means: Means::of(schema.means.as_deref()),
                 unit: Unit::of(schema.unit.as_deref()),
                 writable: schema.writable && reaches(schema.level),
@@ -1021,22 +1143,25 @@ impl RawShown {
         }
         let mut actions = Vec::new();
         for (name, action) in thing.actions {
-            if !reaches(action.level) {
+            if !reaches(action.level) || name.len() > MAX_TEXT {
                 continue;
+            }
+            if actions.len() == MAX_ACTIONS {
+                break;
             }
             let input = match &action.input {
                 None => Input::None,
                 Some(schema) => match choices(schema) {
                     Some(options) => Input::Choice {
                         field: None,
-                        title: schema.title.as_deref().map(Into::into),
+                        title: schema.title.as_deref().map(short),
                         options,
                     },
                     None => one_field(schema).unwrap_or(Input::Other),
                 },
             };
             let plan = Plan {
-                title: action.title.into(),
+                title: short(&action.title),
                 does: match action.means.as_deref() {
                     Some("start") => Does::Start,
                     Some("pause") => Does::Pause,
@@ -1064,11 +1189,11 @@ impl RawShown {
         let mut built = Thing {
             plugin: pool.text(&plugin),
             id: thing.id.into(),
-            title: thing.title.into(),
+            title: short(&thing.title),
             area: thing
                 .area
                 .filter(|area| !area.is_empty())
-                .map(|area| pool.text(&area)),
+                .map(|area| pool.text(&short(&area))),
             icon,
             available: thing.available,
             level,
@@ -1080,7 +1205,7 @@ impl RawShown {
         };
         built.facets = facet::of(&built);
         built.picks = vec![u8::MAX; built.facets.len()];
-        built
+        Ok(built)
     }
 }
 
@@ -1093,7 +1218,7 @@ fn one_field(schema: &RawSchema) -> Option<Input> {
     let options = choices(part)?;
     Some(Input::Choice {
         field: Some(name.as_str().into()),
-        title: part.title.as_deref().map(Into::into),
+        title: part.title.as_deref().map(short),
         options,
     })
 }

@@ -138,9 +138,11 @@ pub fn of(thing: &Thing) -> Vec<Facet> {
     }
 
     let power = thing.power();
-    let level = props
-        .iter()
-        .position(|p| p.means == Means::Level && p.writable && matches!(p.shape, Shape::Number(_)));
+    let level = props.iter().position(|p| {
+        p.means == Means::Level
+            && p.writable
+            && matches!(&p.shape, Shape::Number(range) if range.is_set())
+    });
     if let Some(level) = level {
         used[level] = true;
         rest.push(Facet::Level {

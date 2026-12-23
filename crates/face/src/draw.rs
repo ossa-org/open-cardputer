@@ -344,7 +344,8 @@ impl Pen<'_> {
         }
         if let Some(chosen) = look.tones {
             let size = self.fit(&look.value, 32, 158.0);
-            self.left(&look.value, 13.0, 80.0, size, Weight::Semibold, ink);
+            let value = self.cut(&look.value, size, Weight::Semibold, 158.0);
+            self.left(&value, 13.0, 80.0, size, Weight::Semibold, ink);
             self.tones(chosen, ink);
         } else {
             let room = if look.sign != Sign::None {
@@ -364,7 +365,8 @@ impl Pen<'_> {
             } else {
                 ink
             };
-            self.left(&look.value, 13.0, 119.0, size, Weight::Semibold, colour);
+            let value = self.cut(&look.value, size, Weight::Semibold, room);
+            self.left(&value, 13.0, 119.0, size, Weight::Semibold, colour);
         }
         if card.refused {
             self.c.icon(Icon::Cross, W - 38.0, 98.0, 24.0, ink);

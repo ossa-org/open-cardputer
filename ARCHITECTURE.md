@@ -29,7 +29,11 @@ A runtime with Wi-Fi and TLS has to bring:
 
 One thing fills the screen. The facets of a thing are chosen from its meanings and schemas and not from its name: status, level with on and off, actions with a choice, colour, warmth, writable choices, writable numbers, actions without input, readings and the battery. Tab goes to the next facet. A status with the tone `warning` fills the screen orange and comes first. `weather.sky` and `weather.days` draw the sky and the next days. The device itself is the last card: battery, brightness and disconnect, which asks for OK twice.
 
-A change is shown at once and sent. While a key is held at most five changes a second go out, and the last always does. News of the old value does not show for two seconds. An act that is refused brings the old value back.
+A change is shown at once and sent. While a key is held at most five changes a second go out, and the last always does. News of a thing, one or a whole list, does not undo the change for two seconds, and then the last value that the home told is shown. A change that nobody answers is taken back after ten seconds, and a refusal takes it back however late it comes. A level or a number that a schema does not bound, or bounds the wrong way, is not changed, and an integer only gets whole numbers.
+
+## Limits
+
+What comes from outside is bounded by one rule, in `crates/face/src/model.rs`: of one thing the face keeps 64 properties, 32 actions, 64 choices of one property or action and 14 days of a forecast, in the order of their names, and the rest is left out. A text is cut to 256 bytes. A name that a request repeats, such as an id, a property or an action, and is longer than that is left out, or the thing is not read when it is the id of the thing. The Wi-Fi names, the homes and the translations are bounded the same way. A level that a schema asks for and the face does not know is out of reach for everybody, and the level of the caller that it does not know is `view`. The pool of shared specs forgets what no thing uses.
 
 ## Memory
 
