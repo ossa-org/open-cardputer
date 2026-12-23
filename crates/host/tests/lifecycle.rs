@@ -563,3 +563,22 @@ fn a_forget_after_many_owed_commands_is_never_lost() {
     });
     assert!(rig.store.read(Slot::Key).expect("read").is_none());
 }
+
+#[test]
+fn a_short_loss_of_the_wifi_while_many_commands_wait_still_brings_a_new_stream() {
+    let portal = start();
+    let mut rig = connect(&portal);
+    rig.until("a stream", 10, |_| {
+        !portal.seen_of("/api/changes").is_empty()
+    });
+    portal.state().slow_acts = 300;
+    for _ in 0..20 {
+        rig.pass(vec![switch()]);
+    }
+    let before = portal.seen_of("/api/changes").len();
+    rig.home.offline();
+    rig.online();
+    rig.until("a new stream", 60, |_| {
+        portal.seen_of("/api/changes").len() > before
+    });
+}
